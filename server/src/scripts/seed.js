@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { config } from '../config.js';
-import { seed } from './seedData.js';
+import { seed, seedOldReminders } from './seedData.js';
 
 await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 5000 });
 // Seeding erases data, so it refuses to touch a database with any other name.
@@ -9,5 +9,6 @@ if (config.isProduction || !mongoose.connection.name.startsWith('peoplepilot_dem
 }
 await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
 const result = await seed();
-console.log(`Seeded ${result.employees} employees and ${result.tasks} tasks. Sign in as: ${result.users.join(', ')}`);
+const reminders = await seedOldReminders();
+console.log(`Seeded ${result.employees} employees, ${result.tasks} tasks and ${reminders} old reminders. Sign in as: ${result.users.join(', ')}`);
 await mongoose.disconnect();

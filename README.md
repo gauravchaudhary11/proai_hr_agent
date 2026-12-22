@@ -12,7 +12,7 @@ You need Node.js 20.19 or later and MongoDB running locally.
 cd server
 npm install
 cp .env.example .env      # fill in JWT_SECRET, GEMINI_API_KEY and DEMO_PASSWORD
-npm run seed              # loads synthetic demo data (local demo database only)
+npm run seed              # loads synthetic demo data, including two old reminders (local demo database only)
 npm run dev               # http://localhost:5080
 ```
 
@@ -130,13 +130,14 @@ Command -> geminiService.js    Gemini picks a function from a fixed list (functi
 | `get_employee_details` | Read everything stored about one employee: profile, tasks, reminders, replies, team |
 | `get_insights` | Compare departments and kinds of work, and count read and answered reminders |
 | `find_tasks`, `find_deadline_conflicts`, `get_action_plan` | Read records |
-| `prepare_employee_reminders`, `prepare_manager_reminders`, `prepare_reschedule` | Prepare a preview. They change nothing |
+| `prepare_employee_reminders`, `prepare_manager_reminders`, `prepare_escalations`, `prepare_reschedule` | Prepare a preview. They change nothing |
 | `ask_user`, `not_supported` | Unclear or unsupported commands |
 
 - The function that makes the change is never offered to Gemini. Only the Confirm button reaches it.
 - A plan runs once, because `waiting` to `executing` is an atomic update. A preview expires after 30 minutes.
 - Only onboarding and training tasks can move. High priority tasks keep their deadline.
 - Deadlines clash when one person has two or more open tasks due within 7 days of each other in the next 14 days. An overdue task counts as due today.
+- Escalation: an overdue task whose last reminder got no reply for 3 days can go to the manager. The dashboard shows how many are ready. Nothing is sent until HR confirms, and a reply that arrives after the preview stops it. The manager's message does not say whether the employee opened the reminder.
 - Every number in the insights is counted by the server. A task completed after a reminder does not prove that the reminder was the reason, and the card says so.
 - Employee details come only from the database. Gemini does not receive the email address or the text of a reply.
 - Manager reminders need a manager on the employee's record. Set it on the Employees page.

@@ -8,7 +8,8 @@ import Recommendation from '../models/Recommendation.js';
 import ScanRun from '../models/ScanRun.js';
 import Task from '../models/Task.js';
 import User from '../models/User.js';
-import { addDays, today } from '../utils/dates.js';
+import { detectIssue } from '../services/detectionService.js';
+import { addDays, daysAgo, longDate, today } from '../utils/dates.js';
 
 // Synthetic people. The .example domain can never receive real email.
 const EMPLOYEES = [
@@ -48,6 +49,31 @@ const TASKS = [
   ['EMP109', 'training', 'Secure coding training', -30, 'completed'],
   ['EMP110', 'onboarding', 'Complete sales onboarding checklist', 10, 'in_progress']
 ];
+
+// Reminders that got no reply: [employee, title, sent days ago, read]. They make the escalation visible in a demo.
+const OLD_REMINDERS = [
+  ['EMP102', 'Complete new joiner orientation', 4, false],
+  ['EMP103', 'Submit education certificates', 5, true]
+];
+
+export async function seedOldReminders() {
+  for (const [code, title, days, isRead] of OLD_REMINDERS) {
+    const employee = await Employee.findOne({ code });
+    const task = await Task.findOne({ employee: employee._id, title });
+    const at = daysAgo(days);
+    const message = `Hi ${employee.name.split(' ')[0]},\n\nYour task "${title}" was due on ${longDate(task.dueDate)}. Please complete it or tell HR what is blocking it.\n\nHR Team`;
+    const [rec] = await Recommendation.insertMany([{
+      employee: employee._id, task: task._id, ...detectIssue(task, addDays(today(), -days)), taskTitle: title,
+      aiStatus: 'done', reason: 'Synthetic demo record', recommendedAction: 'Send a reminder', aiMessage: message, message,
+      status: 'approved', decidedBy: 'Meera Nair', decidedAt: at, createdAt: at, updatedAt: at
+    }], { timestamps: false });
+    await Notification.insertMany([{
+      employee: employee._id, recommendation: rec._id, title: `Reminder: ${title}`, body: message, deadline: task.dueDate,
+      ...(isRead && { readAt: at }), emailStatus: 'off', emailError: 'Synthetic demo record', createdAt: at, updatedAt: at
+    }], { timestamps: false });
+  }
+  return OLD_REMINDERS.length;
+}
 
 export async function seed() {
   if (config.demoPassword.length < 8) throw new Error('Set DEMO_PASSWORD (8 or more characters) in server/.env.');

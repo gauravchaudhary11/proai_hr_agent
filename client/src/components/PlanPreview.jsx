@@ -7,6 +7,7 @@ import { Badge, Button, Notice } from './ui.jsx';
 const EFFECT = {
   reschedule: 'The deadlines below will change, and open reminder drafts for these tasks will close. Employees are not notified.',
   employee_reminders: 'Each employee gets the message in the app, and by email if an address is saved and email is connected.',
+  escalations: 'These employees were reminded and did not reply. Each manager gets the message in the app, and by email if an address is saved and email is connected.',
   manager_reminders: 'Each manager gets the message in the app, and by email if an address is saved and email is connected.'
 };
 
@@ -20,7 +21,10 @@ export default function PlanPreview({ command, busy, onConfirm, onCancel }) {
   const messageOf = (item) => messages[item.key] ?? item.message;
   const toggle = (key) => setLeft((keys) => (keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]));
   const hasEmpty = chosen.some((item) => item.message && !messageOf(item).trim());
-  const isReminder = plan.action !== 'reschedule';
+  const buttonText = {
+    reschedule: `Confirm and move ${plural(chosen.length, 'deadline')}`,
+    escalations: `Confirm and send ${plural(chosen.length, 'escalation')}`
+  }[plan.action] ?? `Confirm and send ${plural(chosen.length, 'reminder')}`;
 
   return (
     <section className="card plan">
@@ -33,6 +37,7 @@ export default function PlanPreview({ command, busy, onConfirm, onCancel }) {
           {isOpen && <input type="checkbox" aria-label={`Include ${item.title}`} checked={!left.includes(item.key)} disabled={busy} onChange={() => toggle(item.key)} />}
           <div>
             <strong>{item.title}</strong><small>{item.detail}</small>
+            {item.notes && <ul className="notes">{item.notes.map((note) => <li key={note}>{note}</li>)}</ul>}
             {item.to && <p className="change"><span>{deadline(item.from)}</span><ArrowRight size={15} /><strong>{deadline(item.to)}</strong></p>}
             {item.message && (isOpen
               ? <details><summary>Read or edit the message</summary><textarea rows={8} maxLength={2000} aria-label={`Message for ${item.title}`} value={messageOf(item)} disabled={busy} onChange={(e) => setMessages({ ...messages, [item.key]: e.target.value })} /></details>
@@ -47,7 +52,7 @@ export default function PlanPreview({ command, busy, onConfirm, onCancel }) {
       {isOpen && <div className="row">
         <Button variant="primary" icon={CircleCheck} busy={busy} disabled={!chosen.length || hasEmpty}
           onClick={() => onConfirm(chosen.map((item) => ({ key: item.key, ...(item.message && { message: messageOf(item) }) })))}>
-          {isReminder ? `Confirm and send ${plural(chosen.length, 'reminder')}` : `Confirm and move ${plural(chosen.length, 'deadline')}`}</Button>
+          {buttonText}</Button>
         <Button variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
       </div>}
     </section>

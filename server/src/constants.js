@@ -32,6 +32,9 @@ export const RULES = {
 // After HR decides, the same task is not suggested again for this many days.
 export const WAIT_DAYS = { approved: 3, dismissed: 7 };
 
+// A reminder without a reply for this many days can go to the manager, if the task is overdue.
+export const ESCALATE_AFTER_DAYS = 3;
+
 // Command Center rules.
 // Two open tasks of one person clash when they are due within this many days of each other.
 export const CONFLICT = { daysApart: 7, lookAhead: 14 };

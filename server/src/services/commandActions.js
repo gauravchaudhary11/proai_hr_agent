@@ -34,6 +34,14 @@ async function sendManagerReminder(item, actor, message) {
   return describeEmail(email);
 }
 
+async function sendEscalation(item, actor, message) {
+  // A reply that arrived after the preview goes to HR first.
+  if (await Notification.exists({ _id: { $in: item.reminderIds }, 'reply.kind': { $in: ['done', 'help'] } })) {
+    throw new AppError(409, 'An employee replied since the preview. Run the command again.');
+  }
+  return sendManagerReminder(item, actor, message);
+}
+
 async function reschedule(item, actor) {
   if ((await getTasksWithOpenReply()).has(String(item.key))) throw new AppError(409, 'The employee replied about this task. Answer the reply first.');
   // Matches only if nobody changed the task since the preview.
@@ -47,5 +55,6 @@ async function reschedule(item, actor) {
 export const ACTIONS = {
   employee_reminders: sendEmployeeReminder,
   manager_reminders: sendManagerReminder,
+  escalations: sendEscalation,
   reschedule
 };

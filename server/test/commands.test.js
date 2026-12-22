@@ -21,7 +21,7 @@ const { default: Task } = await import('../src/models/Task.js');
 const { default: User } = await import('../src/models/User.js');
 const { setTestClient } = await import('../src/services/geminiService.js');
 const { runScan } = await import('../src/services/scanService.js');
-const { seed } = await import('../src/scripts/seedData.js');
+const { seed, seedOldReminders } = await import('../src/scripts/seedData.js');
 const { today } = await import('../src/utils/dates.js');
 
 let server; let base; let requests; const tokens = {};
@@ -155,6 +155,54 @@ test('insights count the records correctly and change nothing', async () => {
   assert.equal(command.summary, 'Sales has 2 overdue tasks.');
   assert.equal(await snapshot(), before_);
   assert.doesNotMatch(JSON.stringify(requests), /@hragent|Rohan/);
+});
+
+const ESCALATE = 'Escalate reminders with no reply';
+const escalate = () => run(ESCALATE, [['prepare_escalations', {}]]);
+
+test('reminders without a reply are escalated to the manager once', async () => {
+  await seedOldReminders();
+  const before_ = await snapshot();
+  assert.equal((await call('hr', 'GET', '/dashboard')).body.escalations, 2);
+  const command = await escalate();
+  const [item] = command.plan.items;
+  assert.deepEqual([command.status, command.plan.action, command.plan.items.length, item.title], ['waiting', 'escalations', 1, 'Vikram Joshi, Operations']);
+  assert.match(item.message, /Rohan Gupta: Complete new joiner orientation[^]*Ishita Sen: Submit education certificates/);
+  assert.match(item.notes.join(), /Reminded 4 days ago, not read, no reply[^]*Reminded 5 days ago, read, no reply/);
+  assert.doesNotMatch(item.message, /not read/);
+  assert.equal(await snapshot(), before_);
+
+  // A copy of the same plan cannot remind the manager twice.
+  const copy = await escalate();
+  assert.equal((await confirm(command)).command.status, 'executed');
+  assert.match((await confirm(copy)).command.results[0].detail, /already reminded/);
+  assert.equal(await Notification.countDocuments({ kind: 'team' }), 1);
+  assert.equal((await call('hr', 'GET', '/dashboard')).body.escalations, 0);
+  assert.equal((await escalate()).plan, undefined);
+});
+
+test('only old, unanswered reminders about the same deadline are escalated', async () => {
+  const names = async () => (await escalate()).plan?.items.flatMap((item) => item.notes.map((note) => note.split(' ')[0])) ?? [];
+  assert.deepEqual(await names(), []);
+  await seedOldReminders();
+  assert.deepEqual(await names(), ['Rohan', 'Ishita']);
+
+  const rohan = await Employee.findOne({ name: 'Rohan Gupta' });
+  const ishita = await Employee.findOne({ name: 'Ishita Sen' });
+  await Task.updateOne({ employee: ishita._id, title: 'Submit education certificates' }, { status: 'completed' });
+  assert.deepEqual(await names(), ['Rohan']);
+
+  // The employee replies after HR opened the preview.
+  const preview = await escalate();
+  await Notification.updateOne({ employee: rohan._id }, { reply: { kind: 'help', at: new Date(), open: true } });
+  assert.match((await confirm(preview)).command.results[0].detail, /replied since the preview/);
+  assert.equal(await Notification.countDocuments({ kind: 'team' }), 0);
+  assert.deepEqual(await names(), []);
+
+  await Notification.updateOne({ employee: rohan._id }, { $unset: { reply: 1 } });
+  assert.deepEqual(await names(), ['Rohan']);
+  await Task.updateOne({ employee: rohan._id, title: 'Complete new joiner orientation' }, { dueDate: '2020-01-01' });
+  assert.deepEqual(await names(), []);
 });
 
 test('the insights command and its buttons work without Gemini', async () => {

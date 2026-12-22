@@ -97,7 +97,7 @@ export default function ResultCard({ card, text, busy, ask }) {
     <ol className="actions">{card.rows.map((row) => <li key={row.title}><Priority value={row.priority} />
       <div><strong>{row.title}</strong><small>{row.detail}</small></div>
       {row.link ? <Link className="btn" to={row.link}>{row.linkText} <ArrowRight size={15} /></Link>
-        : <Button disabled={busy} onClick={() => ask(row.command)}>{row.command === text ? 'Run again' : row.command.startsWith('Prepare') ? 'Prepare reminders' : 'Show them'}</Button>}</li>)}</ol></section>;
+        : <Button disabled={busy} onClick={() => ask(row.command)}>{row.command === text ? 'Run again' : row.command.startsWith('Prepare') ? 'Prepare reminders' : row.command.startsWith('Escalate') ? 'Prepare escalation' : 'Show them'}</Button>}</li>)}</ol></section>;
 
   if (card.kind === 'question') return <section className="card"><h2><CircleHelp size={17} /> {card.title}</h2>
     {card.options.length > 0 && <div className="row">{card.options.map((option) => <Button key={option} disabled={busy} onClick={() => ask(option.includes(' ') && option.split(' ').length > 3 ? option : `${text} (${option})`)}>{option}</Button>)}</div>}</section>;

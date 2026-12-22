@@ -48,6 +48,7 @@ export default function Dashboard({ aiConfigured, emailConfigured }) {
         {last ? `Last scan ${dateTime(last.createdAt)} (${last.trigger === 'schedule' ? 'automatic' : 'manual'}): ${last.tasksChecked} open tasks checked, ${plural(last.issues, 'issue')}, ${last.created} new, ${last.skipped} skipped because they are already being handled.` : 'No scan has been run yet.'}
         {d.nextScan ? ` Next automatic scan ${dateTime(d.nextScan)}.` : d.outsideSchedule ? ' Automatic scans are started by the outside scheduler.' : ' Automatic scan is off.'}
       </p>
+      {d.escalations > 0 && <Notice><strong>{plural(d.escalations, 'reminder')} got no reply for 3 days or more.</strong> The tasks are still overdue. <Link to="/command" state={{ text: 'Escalate reminders with no reply' }}>Prepare an escalation to the manager</Link></Notice>}
       {last?.aiError && aiConfigured && <Notice>{last.aiError}</Notice>}
     </>}</Loaded>
 

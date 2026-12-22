@@ -1,9 +1,11 @@
 import mongoose from 'mongoose';
 import { z } from 'zod';
-import { MOVABLE_TYPES, TASK_TYPES } from '../constants.js';
+import { config } from '../config.js';
+import { ESCALATE_AFTER_DAYS, MOVABLE_TYPES, TASK_TYPES } from '../constants.js';
 import Recommendation from '../models/Recommendation.js';
-import { addDays, longDate, today } from '../utils/dates.js';
+import { addDays, daysBetween, longDate, today } from '../utils/dates.js';
 import { getTasksWithOpenReply } from './notificationService.js';
+import { findReadyToEscalate, findUnanswered } from './escalationService.js';
 import { loadInsights } from './insightService.js';
 import { loadProfile } from './profileService.js';
 import { assess, byPriority, findConflicts, findOpenTasks, findPerson, findRecentTeamNote, Question } from './recordService.js';
@@ -18,6 +20,7 @@ const MAX_ITEMS = 20;
 
 export const COMMANDS = {
   insights: 'Which department has the most delays?',
+  escalate: 'Escalate reminders with no reply',
   managers: 'Prepare reminders for responsible managers',
   employees: 'Prepare reminders for employees with overdue tasks',
   conflicts: 'Identify upcoming deadline conflicts',
@@ -141,8 +144,8 @@ async function findDeadlineConflicts(filter, timeline) {
 // The order is fixed here, not by Gemini: people who wait for HR first, then late work, then what comes next.
 async function getActionPlan(args, timeline) {
   const tasks = await loadTasks({}, timeline);
-  const [replies, drafts, openKeys] = await timeline.step('Retrieving database records', () => Promise.all([
-    getOpenReplies(), Recommendation.find({ status: 'pending' }), Recommendation.distinct('task')
+  const [replies, drafts, openKeys, unanswered] = await timeline.step('Retrieving database records', () => Promise.all([
+    getOpenReplies(), Recommendation.find({ status: 'pending' }), Recommendation.distinct('task'), findReadyToEscalate()
   ]), ([r, d]) => `${count(r.length, 'employee reply').replace('replys', 'replies')} and ${count(d.length, 'pending draft')} read from MongoDB`);
 
   const rows = await timeline.step('Analyzing pending tasks', () => {
@@ -157,6 +160,7 @@ async function getActionPlan(args, timeline) {
     const unseen = late.filter((task) => !seen.has(String(task._id)));
 
     add(replies.length, 'high', `Answer ${replies.length === 1 ? '1 employee reply' : `${replies.length} employee replies`}`, names(replies), { link: '/', linkText: 'Open replies' });
+    add(unanswered.length, 'high', `Escalate ${count(unanswered.length, 'reminder')} with no reply for ${ESCALATE_AFTER_DAYS} days`, names(unanswered.map((item) => item.task)), { command: COMMANDS.escalate });
     add(urgent.length, 'high', `Follow up on ${count(urgent.length, 'task')} overdue by 7 days or more`, names(urgent), { command: COMMANDS.managers });
     add(drafts.length, 'medium', `Review ${count(drafts.length, 'reminder draft')}`, 'Nothing is sent until you approve it', { link: '/', linkText: 'Review drafts' });
     add(unseen.length, 'medium', `Run a scan for ${count(unseen.length, 'overdue task')} without a draft`, names(unseen), { link: '/', linkText: 'Open dashboard' });
@@ -197,8 +201,20 @@ async function prepareEmployeeReminders(filter, timeline) {
 async function prepareManagerReminders(filter, timeline) {
   const tasks = await loadTasks(filter, timeline);
   const late = await timeline.step('Analyzing pending tasks', () => tasks.filter((task) => task.dueDate < today()), (found) => `${count(found.length, 'overdue task')} found`);
+  const { items, skipped } = await groupByManager(late, timeline, (manager, team) => {
+    const lines = team.map((task) => `- ${task.employee.name}: ${task.title} (was due on ${longDate(task.dueDate)})`);
+    return {
+      detail: `${count(team.length, 'overdue task')} in the team`,
+      message: `Hi ${firstName(manager)},\n\nThese tasks in your team are overdue:\n${lines.join('\n')}\n\nPlease check whether something is blocking them.\n\nHR Team`
+    };
+  });
+  return toPlan('manager_reminders', `Send ${count(Math.min(items.length, MAX_ITEMS), 'reminder')} to managers`, items, skipped, timeline);
+}
+
+// One item for each manager. "write" returns the text, which code builds from the records, so every name and date is exact.
+async function groupByManager(tasks, timeline, write) {
   const items = []; const skipped = [];
-  const teams = Map.groupBy(late, (task) => (task.employee.manager?.active ? String(task.employee.manager._id) : 'none'));
+  const teams = Map.groupBy(tasks, (task) => (task.employee.manager?.active ? String(task.employee.manager._id) : 'none'));
   timeline.note('Identifying operational issues', `${count([...teams.keys()].filter((id) => id !== 'none').length, 'manager')} responsible for overdue tasks`);
 
   for (const [managerId, team] of teams) {
@@ -211,17 +227,39 @@ async function prepareManagerReminders(filter, timeline) {
       skipped.push({ title: manager.name, reason: 'This manager was reminded in the last 3 days.' });
       continue;
     }
-    // Written by code from the records, so every name and date is exact. HR can edit it.
-    const lines = team.map((task) => `- ${task.employee.name}: ${task.title} (was due on ${longDate(task.dueDate)})`);
     items.push({
       key: new mongoose.Types.ObjectId(), // also blocks sending this item twice
       managerId, deadline: team[0].dueDate,
       tasks: team.map((task) => ({ id: task._id, dueDate: task.dueDate })),
-      title: `${manager.name}, ${manager.department}`, detail: `${count(team.length, 'overdue task')} in the team`,
-      message: `Hi ${firstName(manager)},\n\nThese tasks in your team are overdue:\n${lines.join('\n')}\n\nPlease check whether something is blocking them.\n\nHR Team`
+      title: `${manager.name}, ${manager.department}`, ...write(manager, team)
     });
   }
-  return toPlan('manager_reminders', `Send ${count(Math.min(items.length, MAX_ITEMS), 'reminder')} to managers`, items, skipped, timeline);
+  return { items, skipped };
+}
+
+// The employee was reminded, but did not reply and the task is still late. Then the manager can help.
+async function prepareEscalations(filter, timeline) {
+  const found = await timeline.step('Retrieving database records', () => findUnanswered(filter),
+    (list) => `${count(list.length, 'overdue task')} with no reply ${ESCALATE_AFTER_DAYS} days after the reminder`);
+  if (!found.length) {
+    const title = `Nothing to escalate${describeFilters(filter)}`;
+    return { card: { kind: 'notice', title, detail: `A task is escalated when it is overdue and its last reminder got no reply for ${ESCALATE_AFTER_DAYS} days.` }, facts: { title } };
+  }
+  const byTask = new Map(found.map((item) => [String(item.task._id), item]));
+  const sentDay = (item) => new Intl.DateTimeFormat('en-CA', { timeZone: config.timeZone }).format(item.sentAt);
+
+  const { items, skipped } = await groupByManager(found.map((item) => item.task), timeline, (manager, team) => {
+    const reminders = team.map((task) => byTask.get(String(task._id)));
+    const lines = reminders.map((item) => `- ${item.task.employee.name}: ${item.task.title} (was due on ${longDate(item.task.dueDate)}, reminded on ${longDate(sentDay(item))})`);
+    return {
+      reminderIds: reminders.map((item) => item.reminderId),
+      detail: `${count(team.length, 'reminder')} without a reply`,
+      // Only HR sees who opened the reminder. The manager does not need it.
+      notes: reminders.map((item) => `${item.task.employee.name}: ${item.task.title}. Reminded ${count(daysBetween(sentDay(item), today()), 'day')} ago, ${item.readAt ? 'read' : 'not read'}, no reply.`),
+      message: `Hi ${firstName(manager)},\n\nHR sent reminders about these overdue tasks and has no reply yet:\n${lines.join('\n')}\n\nThere may be a good reason. Please speak with them and tell HR if something is blocking the work.\n\nHR Team`
+    };
+  });
+  return toPlan('escalations', `Send ${count(Math.min(items.length, MAX_ITEMS), 'escalation')} to managers`, items, skipped, timeline);
 }
 
 async function prepareReschedule({ moveByDays, onlyConflicts, ...filter }, timeline) {
@@ -309,6 +347,10 @@ const FUNCTIONS = {
     description: 'Prepare one reminder for each manager whose team has overdue tasks. The filters select the employees in the team.',
     schema: z.strictObject(filters), run: prepareManagerReminders
   },
+  prepare_escalations: {
+    description: 'Prepare messages to managers about employees who were already reminded and did not reply. Use it for "escalate", "no reply" or "ignored reminders".',
+    schema: z.strictObject(filters), run: prepareEscalations
+  },
   prepare_reschedule: {
     description: 'Prepare later deadlines for tasks that may be moved. The app decides which tasks are eligible.',
     schema: z.strictObject({
@@ -360,6 +402,7 @@ export const SUGGESTIONS = [
   { text: 'Find employees with incomplete onboarding', name: 'find_tasks', args: { show: 'all_open', type: 'onboarding' } },
   { text: COMMANDS.insights, name: 'get_insights', args: {} },
   { text: COMMANDS.managers, name: 'prepare_manager_reminders', args: {} },
+  { text: COMMANDS.escalate, name: 'prepare_escalations', args: {} },
   { text: COMMANDS.conflicts, name: 'find_deadline_conflicts', args: {} },
   { text: "Generate today's HR action plan", name: 'get_action_plan', args: {} },
   { text: COMMANDS.reschedule, name: 'prepare_reschedule', args: {} }

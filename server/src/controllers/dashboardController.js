@@ -4,6 +4,7 @@ import Employee from '../models/Employee.js';
 import Recommendation from '../models/Recommendation.js';
 import ScanRun from '../models/ScanRun.js';
 import Task from '../models/Task.js';
+import { findReadyToEscalate } from '../services/escalationService.js';
 import { getNextScan } from '../services/schedulerService.js';
 import { today } from '../utils/dates.js';
 
@@ -23,10 +24,12 @@ export async function getDashboard(req, res) {
   const aiWritten = await Recommendation.countDocuments({ aiStatus: 'done' });
   const lastScan = await ScanRun.findOne().sort('-createdAt');
 
+  const escalations = (await findReadyToEscalate()).length;
+
   const minutes = found * ASSUMED_MINUTES.finding + approved * ASSUMED_MINUTES.reminder;
 
   res.json({
-    employees, openTasks, overdueTasks, pending, approved, dismissed, edited, aiWritten,
+    employees, openTasks, overdueTasks, pending, approved, dismissed, edited, aiWritten, escalations,
     lastScan, nextScan: getNextScan(), outsideSchedule: Boolean(config.cronSecret),
     timeSaved: { minutes, assumed: ASSUMED_MINUTES }
   });

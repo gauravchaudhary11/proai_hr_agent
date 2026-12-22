@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { LoaderCircle, SendHorizontal, Sparkles } from 'lucide-react';
 import { api, stream } from '../lib/api.js';
 import { useLoad, useTask, useToast } from '../lib/hooks.jsx';
@@ -16,7 +17,7 @@ const blank = { cards: [], events: [], results: [] };
 
 export default function CommandCenter() {
   const state = useLoad('/commands');
-  const [text, setText] = useState('');
+  const [text, setText] = useState(useLocation().state?.text ?? ''); // a link can fill in a command, HR still presses Run
   const [current, setCurrent] = useState(null);
   const [busy, run] = useTask();
   const toast = useToast();
