@@ -1,0 +1,62 @@
+import bcrypt from 'bcryptjs';
+import { config } from '../config.js';
+import Employee from '../models/Employee.js';
+import History from '../models/History.js';
+import Notification from '../models/Notification.js';
+import Recommendation from '../models/Recommendation.js';
+import ScanRun from '../models/ScanRun.js';
+import Task from '../models/Task.js';
+import User from '../models/User.js';
+import { addDays, today } from '../utils/dates.js';
+
+// Synthetic people. The .example domain can never receive real email.
+const EMPLOYEES = [
+  ['EMP101', 'Meera Nair', 'Human Resources'],
+  ['EMP102', 'Rohan Gupta', 'Sales'],
+  ['EMP103', 'Ishita Sen', 'Customer Success'],
+  ['EMP104', 'Kabir Shah', 'Engineering'],
+  ['EMP105', 'Ananya Iyer', 'Product'],
+  ['EMP106', 'Vikram Joshi', 'Operations'],
+  ['EMP107', 'Neha Kulkarni', 'Finance'],
+  ['EMP108', 'Farhan Ali', 'Marketing'],
+  ['EMP109', 'Aarav Mehta', 'Engineering'],
+  ['EMP110', 'Diya Thomas', 'Sales']
+];
+const USERS = [['meera@hragent.example', 'HR', 'EMP101'], ['rohan@hragent.example', 'EMPLOYEE', 'EMP102']];
+
+// [employee, type, title, days from today, status]. Dates move with today, so the demo always works.
+const TASKS = [
+  ['EMP102', 'onboarding', 'Complete new joiner orientation', -9, 'in_progress'],
+  ['EMP102', 'document', 'Submit address proof', -4, 'pending'],
+  ['EMP102', 'onboarding', 'Set up company laptop', -12, 'completed'],
+  ['EMP103', 'onboarding', 'Meet assigned onboarding buddy', 2, 'pending'],
+  ['EMP103', 'document', 'Submit education certificates', -8, 'pending'],
+  ['EMP104', 'training', 'Information security training', -11, 'pending'],
+  ['EMP104', 'performance_review', 'Annual performance review', 12, 'pending'],
+  ['EMP105', 'performance_review', 'Mid-year performance review', 2, 'pending'],
+  ['EMP105', 'training', 'Data privacy training', 9, 'in_progress'],
+  ['EMP106', 'training', 'Workplace safety training', -3, 'in_progress'],
+  ['EMP106', 'performance_review', 'Annual performance review', 40, 'pending'],
+  ['EMP107', 'document', 'Submit tax declaration proofs', 3, 'pending'],
+  ['EMP107', 'training', 'Expense policy training', -20, 'completed'],
+  ['EMP108', 'document', 'Submit updated bank details form', 15, 'pending'],
+  ['EMP108', 'training', 'Code of conduct training', -1, 'pending'],
+  ['EMP109', 'performance_review', 'Probation review', 7, 'pending'],
+  ['EMP109', 'training', 'Secure coding training', -30, 'completed'],
+  ['EMP110', 'onboarding', 'Complete sales onboarding checklist', 10, 'in_progress']
+];
+
+export async function seed() {
+  if (config.demoPassword.length < 8) throw new Error('Set DEMO_PASSWORD (8 or more characters) in server/.env.');
+  await Promise.all([Employee, History, Notification, Recommendation, ScanRun, Task, User].map((model) => model.deleteMany({})));
+  const employees = await Employee.insertMany(EMPLOYEES.map(([code, name, department]) => ({
+    code, name, department, email: `${name.split(' ')[0].toLowerCase()}@hragent.example`
+  })));
+  const id = Object.fromEntries(employees.map((e) => [e.code, e._id]));
+  const passwordHash = await bcrypt.hash(config.demoPassword, 10);
+  await User.insertMany(USERS.map(([email, role, code]) => ({ email, role, passwordHash, activatedAt: new Date(), employee: id[code] })));
+  await Task.insertMany(TASKS.map(([code, type, title, days, status]) => ({
+    employee: id[code], type, title, status, dueDate: addDays(today(), days), source: 'sample'
+  })));
+  return { employees: EMPLOYEES.length, tasks: TASKS.length, users: USERS.map((u) => u[0]) };
+}
