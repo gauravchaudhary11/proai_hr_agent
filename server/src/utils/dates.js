@@ -3,9 +3,11 @@ import { config } from '../config.js';
 // Deadlines are stored as YYYY-MM-DD text, so time zones cannot change the day.
 const ONE_DAY = 24 * 60 * 60 * 1000;
 
-export function today() {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: config.timeZone }).format(new Date());
+export function dayOf(time) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: config.timeZone }).format(time);
 }
+
+export const today = () => dayOf(new Date());
 
 export function addDays(day, count) {
   return new Date(Date.parse(day) + count * ONE_DAY).toISOString().slice(0, 10);

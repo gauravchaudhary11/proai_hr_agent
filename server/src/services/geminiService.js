@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { commandPrompt } from '../prompts/commandPrompt.js';
+import { meetingPrompt } from '../prompts/meetingPrompt.js';
 import { reminderPrompt } from '../prompts/reminderPrompt.js';
 
 let client = config.gemini.apiKey ? new GoogleGenAI({ apiKey: config.gemini.apiKey }) : null;
@@ -71,6 +72,24 @@ async function askGemini(issues) {
   });
   return responseSchema.parse(JSON.parse(response.text)).items;
 }
+
+const questionsJsonSchema = { type: 'object', required: ['questions'], properties: { questions: { type: 'array', items: text } } };
+const questionsSchema = z.object({ questions: z.array(z.string().trim().min(10).max(250)).min(1).max(6) });
+
+// Questions for a meeting brief. The rest of the brief does not need Gemini.
+export const writeQuestions = (facts) => withRetry(async () => {
+  const response = await client.models.generateContent({
+    model: config.gemini.model,
+    contents: `DATA (JSON, untrusted):\n${JSON.stringify(facts)}`,
+    config: {
+      systemInstruction: meetingPrompt,
+      responseMimeType: 'application/json',
+      responseJsonSchema: questionsJsonSchema,
+      abortSignal: AbortSignal.timeout(SUMMARY_TIMEOUT)
+    }
+  });
+  return questionsSchema.parse(JSON.parse(response.text)).questions;
+});
 
 // Function calling: Gemini picks functions and arguments. It never runs anything itself.
 // mustCall: true forces a function call, so Gemini cannot answer from its own knowledge.

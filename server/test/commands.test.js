@@ -24,12 +24,17 @@ const { runScan } = await import('../src/services/scanService.js');
 const { seed, seedOldReminders } = await import('../src/scripts/seedData.js');
 const { today } = await import('../src/utils/dates.js');
 
-let server; let base; let requests; const tokens = {};
+let server; let base; let requests; let questions; const tokens = {};
 
 // Each entry is one Gemini answer: a list of [function, arguments], a text, or an error.
 function gemini(...answers) {
   requests = [];
   setTestClient({ models: { async generateContent(request) {
+    if (request.config.systemInstruction.startsWith('You help HR prepare')) {
+      requests.push({ contents: request.contents, mode: 'QUESTIONS' });
+      if (questions instanceof Error) throw questions;
+      return { text: JSON.stringify({ questions }) };
+    }
     requests.push(structuredClone({ contents: request.contents, mode: request.config.toolConfig.functionCallingConfig.mode }));
     const answer = answers.shift() ?? 'Done.';
     if (answer instanceof Error) throw answer;
@@ -155,6 +160,51 @@ test('insights count the records correctly and change nothing', async () => {
   assert.equal(command.summary, 'Sales has 2 overdue tasks.');
   assert.equal(await snapshot(), before_);
   assert.doesNotMatch(JSON.stringify(requests), /@hragent|Rohan/);
+});
+
+test('a meeting brief lists stored facts, checks the questions and changes nothing', async () => {
+  await seedOldReminders();
+  const rohan = await Employee.findOne({ name: 'Rohan Gupta' });
+  const rec = await Recommendation.findOne({ employee: rohan._id });
+  const address = await Task.findOne({ employee: rohan._id, title: 'Submit address proof' });
+  await Notification.create({ employee: rohan._id, recommendation: new mongoose.Types.ObjectId(), title: 'Reminder: Submit address proof', body: 'Hi', deadline: address.dueDate,
+    reply: { kind: 'help', note: 'SECRET NOTE', at: new Date(), open: true } });
+  assert.ok(rec);
+  const before_ = await snapshot();
+  questions = ['What is blocking the orientation?', 'Is a family problem the reason?', 'Why are you 99 days late?', 'Finish it now.'];
+  const command = await run('Prepare me for a meeting with Rohan', [['get_meeting_brief', { employeeName: 'Rohan' }]]);
+  const [card] = command.cards;
+  assert.deepEqual([command.status, card.kind, card.title], ['done', 'brief', 'Meeting brief: Rohan Gupta']);
+  assert.deepEqual(card.points.map((point) => [point.title, point.detail]), [
+    ['Asked for help: Submit address proof', '"SECRET NOTE"'],
+    ['Complete new joiner orientation', '9 days overdue, in progress. Reminded 4 days ago, no reply yet'],
+    ['Submit address proof', '4 days overdue, pending'],
+    ['Completed work', 'Set up company laptop']
+  ]);
+  assert.deepEqual([card.byAi, card.questions], [true, ['What is blocking the orientation?']]);
+  assert.deepEqual(requests.map((request) => request.mode), ['ANY', 'QUESTIONS']);
+  assert.doesNotMatch(JSON.stringify(requests), /SECRET NOTE|@hragent/);
+  assert.doesNotMatch(JSON.stringify(card), /forAi/);
+  assert.equal(await snapshot(), before_);
+});
+
+test('a meeting brief works without Gemini, for managers and only for active people', async () => {
+  const offline = () => new TypeError('fetch failed');
+  questions = offline();
+  const alone = (await run('Prepare me for a meeting with Vikram Joshi', offline(), offline()));
+  assert.equal(alone.status, 'done');
+  assert.ok(alone.cards[0].points.some((point) => point.title === 'Overdue tasks in the team'));
+  assert.equal(alone.cards[0].byAi, false);
+  assert.match(alone.cards[0].questions[0], /What is blocking "Workplace safety training"/);
+  assert.match(alone.cards[0].problem, /could not be reached/);
+
+  const brief = async (employeeName) => (await run('Meeting', [['get_meeting_brief', { employeeName }]])).cards[0];
+  await Task.deleteMany({ employee: await Employee.findOne({ name: 'Neha Kulkarni' }) });
+  const empty = await brief('Neha'); // nothing to talk about, so Gemini writes no questions
+  assert.deepEqual([empty.points, empty.questions, requests.length], [[], [], 1]);
+  await Employee.updateOne({ name: 'Rohan Gupta' }, { active: false });
+  assert.equal((await brief('Rohan')).kind, 'notice');
+  assert.equal((await brief('Nobody')).kind, 'question');
 });
 
 const ESCALATE = 'Escalate reminders with no reply';

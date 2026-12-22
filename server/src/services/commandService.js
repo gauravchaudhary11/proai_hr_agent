@@ -66,9 +66,9 @@ async function askAndRun(command, timeline, send) {
     }
     send({ command: { cards: command.cards } }); // show the records now, before the summary
 
-    // A preview or a question needs HR now, so Gemini does not continue.
-    const needsHr = command.plan || command.cards.some((card) => card.kind === 'question' || card.kind === 'notice');
-    if (needsHr) return;
+    // These need HR now, or already say everything, so Gemini writes no summary.
+    const isFinished = command.plan || command.cards.some((card) => ['question', 'notice', 'brief'].includes(card.kind));
+    if (isFinished) return;
     contents.push(answer.message, { role: 'user', parts: responses });
   }
   if (!command.cards.length) throw new AppError(422, 'This command could not be turned into an HR action. Try one of the suggested commands.');

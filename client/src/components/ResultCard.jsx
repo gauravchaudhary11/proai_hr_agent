@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
-import { ArrowRight, ChartColumn, CircleHelp, Info, UserRound } from 'lucide-react';
+import { ArrowRight, ChartColumn, CircleHelp, Copy, Info, MessagesSquare, UserRound } from 'lucide-react';
 import { PRIORITY, STATUS, TYPE, dateTime, deadline, plural, timing } from '../lib/format.js';
+import { useToast } from '../lib/hooks.jsx';
 import { Badge, Button } from './ui.jsx';
 
 const Priority = ({ value }) => <Badge tone={PRIORITY[value][0]}>{PRIORITY[value][1]}</Badge>;
@@ -75,11 +76,32 @@ function InsightsCard({ card, next }) {
     {next}</section>;
 }
 
+// What to talk about comes from the records. Only the questions are written by AI, and they are labelled.
+function BriefCard({ card, next }) {
+  const toast = useToast();
+  const copy = async () => {
+    const lines = [card.title, card.detail, '', 'To talk about:', ...card.points.map((point) => `- ${point.title}: ${point.detail}`),
+      ...(card.questions.length ? ['', card.byAi ? 'Suggested questions (AI):' : 'Standard questions:', ...card.questions.map((question) => `- ${question}`)] : [])];
+    try { await navigator.clipboard.writeText(lines.join('\n')); toast('Brief copied'); } catch { toast('The browser did not allow copying', 'error'); }
+  };
+  return <section className="card profile">
+    <div className="page-head"><div><h2><MessagesSquare size={17} /> {card.title}</h2><p>{card.detail}</p></div><Button icon={Copy} onClick={copy}>Copy</Button></div>
+    <h3>To talk about <small>From the records</small></h3>
+    {card.points.length ? <ul className="points">{card.points.map((point) => <li key={point.title + point.detail} className={point.tone}><strong>{point.title}</strong><small>{point.detail}</small></li>)}</ul>
+      : <p className="muted">There are no open tasks or replies to discuss.</p>}
+    {card.questions.length > 0 && <><h3>Suggested questions {card.byAi ? <Badge tone="purple">AI suggestion</Badge> : <Badge>Standard questions, not AI</Badge>}</h3>
+      <ul className="questions">{card.questions.map((question) => <li key={question}>{question}</li>)}</ul></>}
+    {card.problem && <p className="muted">{card.problem} The points above are complete.</p>}
+    {next}</section>;
+}
+
 // One result of a command. "ask" runs a follow-up command.
 export default function ResultCard({ card, text, busy, ask }) {
   const next = card.next?.length > 0 && (
     <div className="row"><small className="muted">Next:</small>{card.next.map((command) => <Button key={command} disabled={busy} onClick={() => ask(command)}>{command}</Button>)}</div>
   );
+
+  if (card.kind === 'brief') return <BriefCard card={card} next={next} />;
 
   if (card.kind === 'insights') return <InsightsCard card={card} next={next} />;
 

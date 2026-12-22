@@ -1,12 +1,12 @@
 import mongoose from 'mongoose';
 import { z } from 'zod';
-import { config } from '../config.js';
 import { ESCALATE_AFTER_DAYS, MOVABLE_TYPES, TASK_TYPES } from '../constants.js';
 import Recommendation from '../models/Recommendation.js';
-import { addDays, daysBetween, longDate, today } from '../utils/dates.js';
+import { addDays, dayOf, daysBetween, longDate, today } from '../utils/dates.js';
 import { getTasksWithOpenReply } from './notificationService.js';
 import { findReadyToEscalate, findUnanswered } from './escalationService.js';
 import { loadInsights } from './insightService.js';
+import { buildPoints, suggestQuestions } from './meetingService.js';
 import { loadProfile } from './profileService.js';
 import { assess, byPriority, findConflicts, findOpenTasks, findPerson, findRecentTeamNote, Question } from './recordService.js';
 import { getOpenReplies } from './replyService.js';
@@ -91,7 +91,7 @@ async function getEmployeeDetails({ employeeName }, timeline) {
       kind: 'employee', title: person.name, code: person.code, department: person.department, email: person.email,
       manager: person.manager?.name, active: person.active, overdue, rows,
       completed: profile.completed, reminders: profile.reminders, reminderCount: profile.reminderCount, team: profile.team, waitingReplies,
-      next: person.active && overdue ? [`Prepare reminders for ${person.name}`] : []
+      next: person.active ? [`Prepare me for a meeting with ${person.name}`, ...(overdue ? [`Prepare reminders for ${person.name}`] : [])] : []
     },
     // No email address and no reply text: the reply is private and was written by someone else.
     facts: {
@@ -102,6 +102,32 @@ async function getEmployeeDetails({ employeeName }, timeline) {
       teamSize: profile.team.length, teamOverdueTasks: profile.team.reduce((sum, member) => sum + member.overdue, 0),
       tasks: rows.slice(0, 20).map((row) => ({ task: row.task, due: row.dueDate, overdue: row.isOverdue }))
     }
+  };
+}
+
+async function getMeetingBrief({ employeeName }, timeline) {
+  const person = await findPerson(employeeName);
+  if (!person.active) {
+    const title = `${person.name} is not an active employee`;
+    return { card: { kind: 'notice', title, detail: 'A meeting brief is only for people who work here now.' }, facts: { title } };
+  }
+  const profile = await timeline.step('Retrieving database records', () => loadProfile(person),
+    (p) => `${count(p.open.length + p.completed.length, 'task')} and ${count(p.reminderCount, 'reminder')} read from MongoDB`);
+  const points = await timeline.step('Analyzing pending tasks', () => buildPoints(profile), (found) => `${count(found.length, 'point')} to talk about`);
+
+  // Without points there is nothing to ask about, so Gemini is not called.
+  const { questions, byAi, problem } = points.length
+    ? await timeline.step('Preparing suggested questions', () => suggestQuestions(firstName(person), points),
+      (result) => (result.byAi ? `Gemini wrote ${count(result.questions.length, 'question')}` : `Standard questions used. ${result.problem}`))
+    : { questions: [] };
+  const title = `Meeting brief: ${person.name}`;
+  return {
+    card: {
+      kind: 'brief', title, detail: `${person.department}, ${longDate(today())}`,
+      points: points.map(({ forAi, ...point }) => point), questions, byAi, problem,
+      next: [`Show complete details of ${person.name}`]
+    },
+    facts: { title }
   };
 }
 
@@ -246,7 +272,7 @@ async function prepareEscalations(filter, timeline) {
     return { card: { kind: 'notice', title, detail: `A task is escalated when it is overdue and its last reminder got no reply for ${ESCALATE_AFTER_DAYS} days.` }, facts: { title } };
   }
   const byTask = new Map(found.map((item) => [String(item.task._id), item]));
-  const sentDay = (item) => new Intl.DateTimeFormat('en-CA', { timeZone: config.timeZone }).format(item.sentAt);
+  const sentDay = (item) => dayOf(item.sentAt);
 
   const { items, skipped } = await groupByManager(found.map((item) => item.task), timeline, (manager, team) => {
     const reminders = team.map((task) => byTask.get(String(task._id)));
@@ -326,6 +352,11 @@ const FUNCTIONS = {
     schema: z.strictObject({ employeeName: z.string().trim().min(1).max(80).describe('The name or employee code, as HR wrote it') }),
     run: getEmployeeDetails
   },
+  get_meeting_brief: {
+    description: 'Prepare HR for a meeting, call or one-to-one with one employee: what to talk about and what to ask. It does not schedule a meeting.',
+    schema: z.strictObject({ employeeName: z.string().trim().min(1).max(80).describe('The name or employee code, as HR wrote it') }),
+    run: getMeetingBrief
+  },
   get_insights: {
     description: 'Compare departments and kinds of work: overdue tasks, average delay, and how many reminders were read or answered. Use it for "which department", trends, reports and overall performance, not for a list of tasks.',
     schema: z.strictObject({ department: filters.department }),
@@ -384,6 +415,7 @@ export const findFunction = (name) => (Object.hasOwn(FUNCTIONS, name) ? FUNCTION
 // Buttons on the cards use these exact words, so they also work without Gemini.
 const BUILT_IN = [
   [/^show complete details of (.{1,80})$/i, (employeeName) => ({ name: 'get_employee_details', args: { employeeName } })],
+  [/^prepare me for a meeting with (.{1,80})$/i, (employeeName) => ({ name: 'get_meeting_brief', args: { employeeName } })],
   [/^show overdue tasks in (.{1,60})$/i, (department) => ({ name: 'find_tasks', args: { show: 'overdue', department } })],
   [/^prepare manager reminders for (.{1,60})$/i, (department) => ({ name: 'prepare_manager_reminders', args: { department } })]
 ];
