@@ -16,7 +16,8 @@ export class Question extends Error {
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-async function findPeople({ employeeName, department }) {
+// Active employees that match the filters.
+export async function findPeople({ employeeName, department }) {
   const active = await Employee.find({ active: true }).populate('manager');
   let people = active;
   if (department) {

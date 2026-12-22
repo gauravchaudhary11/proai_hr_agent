@@ -128,6 +128,7 @@ Command -> geminiService.js    Gemini picks a function from a fixed list (functi
 | Function | What it does |
 |---|---|
 | `get_employee_details` | Read everything stored about one employee: profile, tasks, reminders, replies, team |
+| `get_insights` | Compare departments and kinds of work, and count read and answered reminders |
 | `find_tasks`, `find_deadline_conflicts`, `get_action_plan` | Read records |
 | `prepare_employee_reminders`, `prepare_manager_reminders`, `prepare_reschedule` | Prepare a preview. They change nothing |
 | `ask_user`, `not_supported` | Unclear or unsupported commands |
@@ -136,10 +137,11 @@ Command -> geminiService.js    Gemini picks a function from a fixed list (functi
 - A plan runs once, because `waiting` to `executing` is an atomic update. A preview expires after 30 minutes.
 - Only onboarding and training tasks can move. High priority tasks keep their deadline.
 - Deadlines clash when one person has two or more open tasks due within 7 days of each other in the next 14 days. An overdue task counts as due today.
+- Every number in the insights is counted by the server. A task completed after a reminder does not prove that the reminder was the reason, and the card says so.
 - Employee details come only from the database. Gemini does not receive the email address or the text of a reply.
 - Manager reminders need a manager on the employee's record. Set it on the Employees page.
 - The activity timeline shows events that the server sends while it works. It does not show the model's reasoning.
-- If Gemini is not available, the six suggested commands and "Show complete details of <name>" still run. The timeline says that Gemini was not used.
+- If Gemini is not available, the suggested commands, "Show complete details of <name>" and the buttons on the insights card still run. The timeline says that Gemini was not used.
 
 ### Detection rules (`server/src/constants.js`)
 

@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ArrowRight, CircleHelp, Info, UserRound } from 'lucide-react';
+import { ArrowRight, ChartColumn, CircleHelp, Info, UserRound } from 'lucide-react';
 import { PRIORITY, STATUS, TYPE, dateTime, deadline, plural, timing } from '../lib/format.js';
 import { Badge, Button } from './ui.jsx';
 
@@ -47,11 +47,41 @@ function EmployeeCard({ card, next }) {
     {next}</section>;
 }
 
+// The bar repeats the number next to it, so the table is complete without it.
+function DelayTable({ name, rows }) {
+  const most = Math.max(...rows.map((row) => row.overdue), 1);
+  return <div className="table-wrap"><table className="delays">
+    <thead><tr><th>{name}</th><th>Overdue</th><th>Open</th><th>Average delay</th></tr></thead>
+    <tbody>{rows.map((row) => <tr key={row.label}>
+      <td><strong>{row.label}</strong>{row.note && <small>{row.note}</small>}</td>
+      <td><span className="bar"><b>{row.overdue}</b><span className="track" aria-hidden="true"><i style={{ width: `${(row.overdue / most) * 100}%` }} /></span></span></td>
+      <td>{row.open}</td><td className="nowrap">{row.overdue ? plural(row.averageDaysLate, 'day') : 'None'}</td></tr>)}</tbody></table></div>;
+}
+
+// The whole team in numbers. The server counted all of them.
+function InsightsCard({ card, next }) {
+  const { reminders } = card;
+  const totals = [['Overdue tasks', `${card.overdue} of ${card.open} open`], ['Average delay', card.overdue ? plural(card.averageDaysLate, 'day') : 'None'],
+    ['Reminders read', reminders.sent ? `${reminders.read} of ${reminders.sent}` : 'None sent yet'], ['Employees replied', reminders.sent ? `${reminders.replied} of ${reminders.sent}` : 'None sent yet']];
+  return <section className="card profile">
+    <div><h2><ChartColumn size={17} /> {card.title}</h2><p>{card.headline}</p></div>
+    <dl className="totals">{totals.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+    <h3>By department</h3>
+    <DelayTable name="Department" rows={card.departments.map((item) => ({ ...item, label: item.name, note: plural(item.employees, 'employee') }))} />
+    {card.types.length > 0 && <><h3>By kind of work</h3><DelayTable name="Kind of work" rows={card.types.map((item) => ({ ...item, label: TYPE[item.type] }))} /></>}
+    {reminders.approvedDrafts > 0 && <><h3>After a reminder</h3>
+      <p>{reminders.completed} of {plural(reminders.tasks, 'reminded task')} {reminders.tasks === 1 ? 'is' : 'are'} completed now. HR approved {reminders.unedited} of {plural(reminders.approvedDrafts, 'AI draft')} without edits.</p>
+      <small className="muted">This does not prove that the reminder was the reason.</small></>}
+    {next}</section>;
+}
+
 // One result of a command. "ask" runs a follow-up command.
 export default function ResultCard({ card, text, busy, ask }) {
   const next = card.next?.length > 0 && (
     <div className="row"><small className="muted">Next:</small>{card.next.map((command) => <Button key={command} disabled={busy} onClick={() => ask(command)}>{command}</Button>)}</div>
   );
+
+  if (card.kind === 'insights') return <InsightsCard card={card} next={next} />;
 
   if (card.kind === 'employee') return <EmployeeCard card={card} next={next} />;
 

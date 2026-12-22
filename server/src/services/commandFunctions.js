@@ -4,6 +4,7 @@ import { MOVABLE_TYPES, TASK_TYPES } from '../constants.js';
 import Recommendation from '../models/Recommendation.js';
 import { addDays, longDate, today } from '../utils/dates.js';
 import { getTasksWithOpenReply } from './notificationService.js';
+import { loadInsights } from './insightService.js';
 import { loadProfile } from './profileService.js';
 import { assess, byPriority, findConflicts, findOpenTasks, findPerson, findRecentTeamNote, Question } from './recordService.js';
 import { getOpenReplies } from './replyService.js';
@@ -16,6 +17,7 @@ const MAX_ROWS = 50;
 const MAX_ITEMS = 20;
 
 export const COMMANDS = {
+  insights: 'Which department has the most delays?',
   managers: 'Prepare reminders for responsible managers',
   employees: 'Prepare reminders for employees with overdue tasks',
   conflicts: 'Identify upcoming deadline conflicts',
@@ -97,6 +99,28 @@ async function getEmployeeDetails({ employeeName }, timeline) {
       teamSize: profile.team.length, teamOverdueTasks: profile.team.reduce((sum, member) => sum + member.overdue, 0),
       tasks: rows.slice(0, 20).map((row) => ({ task: row.task, due: row.dueDate, overdue: row.isOverdue }))
     }
+  };
+}
+
+async function getInsights(filter, timeline) {
+  const data = await timeline.step('Retrieving database records', () => loadInsights(filter),
+    (found) => `${count(found.open, 'open task')} in ${count(found.departments.length, 'department')} and ${count(found.reminders.sent, 'reminder')} read from MongoDB`);
+  const { open, overdue, averageDaysLate, departments, types, reminders } = data;
+  timeline.note('Analyzing pending tasks', `${count(overdue, 'overdue task')}, compared by department and kind of work`);
+
+  // Several departments can share the first place, so all of them are named.
+  const first = departments.filter((item) => item.overdue && item.overdue === departments[0].overdue);
+  const names = first.map((item) => item.name);
+  const headline = names.length ? `Most overdue tasks: ${names.slice(0, 5).join(', ')} (${first[0].overdue}${names.length > 1 ? ' each' : ''})` : 'Nothing is overdue';
+  timeline.note('Identifying operational issues', headline);
+
+  const title = `HR insights${describeFilters(filter)}, ${longDate(today())}`;
+  return {
+    card: {
+      kind: 'insights', title, headline, open, overdue, averageDaysLate, departments, types, reminders,
+      next: names.length ? [`Show overdue tasks in ${names[0]}`, `Prepare manager reminders for ${names[0]}`] : []
+    },
+    facts: { headline, openTasks: open, overdueTasks: overdue, averageDaysLate, departments: departments.slice(0, 10), kindsOfWork: types, reminders: { sent: reminders.sent, read: reminders.read, replied: reminders.replied } }
   };
 }
 
@@ -264,6 +288,11 @@ const FUNCTIONS = {
     schema: z.strictObject({ employeeName: z.string().trim().min(1).max(80).describe('The name or employee code, as HR wrote it') }),
     run: getEmployeeDetails
   },
+  get_insights: {
+    description: 'Compare departments and kinds of work: overdue tasks, average delay, and how many reminders were read or answered. Use it for "which department", trends, reports and overall performance, not for a list of tasks.',
+    schema: z.strictObject({ department: filters.department }),
+    run: getInsights
+  },
   find_deadline_conflicts: {
     description: 'Find employees who have several open tasks due close to each other.',
     schema: z.strictObject(filters), run: findDeadlineConflicts
@@ -310,10 +339,18 @@ export const declarations = Object.entries(FUNCTIONS).map(([name, { description,
 
 export const findFunction = (name) => (Object.hasOwn(FUNCTIONS, name) ? FUNCTIONS[name] : null);
 
-// The commands that also work without Gemini: the buttons, and this exact wording for one employee.
+// Buttons on the cards use these exact words, so they also work without Gemini.
+const BUILT_IN = [
+  [/^show complete details of (.{1,80})$/i, (employeeName) => ({ name: 'get_employee_details', args: { employeeName } })],
+  [/^show overdue tasks in (.{1,60})$/i, (department) => ({ name: 'find_tasks', args: { show: 'overdue', department } })],
+  [/^prepare manager reminders for (.{1,60})$/i, (department) => ({ name: 'prepare_manager_reminders', args: { department } })]
+];
+
 export function findBuiltIn(text) {
-  const employeeName = text.match(/^show complete details of (.{1,80})$/i)?.[1];
-  if (employeeName) return { name: 'get_employee_details', args: { employeeName } };
+  for (const [pattern, build] of BUILT_IN) {
+    const found = text.match(pattern);
+    if (found) return build(found[1]);
+  }
   return SUGGESTIONS.find((item) => item.text === text);
 }
 
@@ -321,6 +358,7 @@ export function findBuiltIn(text) {
 export const SUGGESTIONS = [
   { text: 'Show all overdue employee tasks', name: 'find_tasks', args: { show: 'overdue' } },
   { text: 'Find employees with incomplete onboarding', name: 'find_tasks', args: { show: 'all_open', type: 'onboarding' } },
+  { text: COMMANDS.insights, name: 'get_insights', args: {} },
   { text: COMMANDS.managers, name: 'prepare_manager_reminders', args: {} },
   { text: COMMANDS.conflicts, name: 'find_deadline_conflicts', args: {} },
   { text: "Generate today's HR action plan", name: 'get_action_plan', args: {} },

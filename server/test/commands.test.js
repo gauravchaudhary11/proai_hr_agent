@@ -135,6 +135,53 @@ test('employee details work for managers, codes, people who left and unclear nam
   assert.match((await details('Nobody')).title, /No employee called "Nobody"/);
 });
 
+test('insights count the records correctly and change nothing', async () => {
+  const rohan = await Employee.findOne({ name: 'Rohan Gupta' });
+  const [done, open] = [await Task.findOne({ employee: rohan._id, status: 'completed' }), await Task.findOne({ employee: rohan._id, status: 'pending' })];
+  for (const [task, edited, readAt, reply] of [[done, false, new Date(), { kind: 'done', at: new Date(), open: false }], [open, true, undefined, undefined]]) {
+    const rec = await Recommendation.create({ employee: rohan._id, task: task._id, issue: 'Late', taskTitle: task.title, deadline: task.dueDate, daysOverdue: 1, priority: 'low', status: 'approved', edited });
+    await Notification.create({ employee: rohan._id, recommendation: rec._id, title: 'Reminder', body: 'Hi', deadline: task.dueDate, readAt, reply });
+  }
+  await Notification.create({ employee: rohan._id, kind: 'team', recommendation: new mongoose.Types.ObjectId(), title: 'Team', body: 'Hi', deadline: today() });
+  const before_ = await snapshot();
+  const command = await run('Which department is late', [['get_insights', {}]], 'Sales has 2 overdue tasks.');
+  const [card] = command.cards;
+  // From the demo data: Rohan in Sales is 9 and 4 days late.
+  assert.deepEqual(card.departments[0], { name: 'Sales', employees: 2, open: 3, overdue: 2, averageDaysLate: 6.5 });
+  assert.equal(card.headline, 'Most overdue tasks: Sales (2)');
+  assert.deepEqual([card.open, card.overdue, card.averageDaysLate], [15, 6, 6]);
+  assert.equal(card.types.reduce((sum, item) => sum + item.overdue, 0), 6);
+  assert.deepEqual(card.reminders, { sent: 2, read: 1, replied: 1, tasks: 2, completed: 1, approvedDrafts: 2, unedited: 1 });
+  assert.equal(command.summary, 'Sales has 2 overdue tasks.');
+  assert.equal(await snapshot(), before_);
+  assert.doesNotMatch(JSON.stringify(requests), /@hragent|Rohan/);
+});
+
+test('the insights command and its buttons work without Gemini', async () => {
+  const offline = () => [new TypeError('fetch failed'), new TypeError('fetch failed')];
+  const report = await run('Which department has the most delays?', ...offline());
+  assert.equal(report.cards[0].headline, 'Most overdue tasks: Sales (2)');
+  const [show, prepare] = report.cards[0].next;
+  assert.equal((await run(show, ...offline())).cards[0].rows.length, 2);
+  const plan = await run(prepare, ...offline());
+  assert.deepEqual([plan.status, plan.plan.items.length, plan.plan.items[0].title], ['waiting', 1, 'Vikram Joshi, Operations']);
+});
+
+test('insights handle one department, a tie and no overdue work', async () => {
+  const insights = async (args) => (await run('Report', [['get_insights', args]], 'Done.')).cards[0];
+  const sales = await insights({ department: 'sales' });
+  assert.deepEqual([sales.departments.length, sales.overdue], [1, 2]);
+  assert.equal((await insights({ department: 'Space' })).kind, 'question');
+
+  const rohan = await Employee.findOne({ name: 'Rohan Gupta' });
+  await Task.updateMany({ employee: rohan._id }, { status: 'completed' });
+  assert.match((await insights({})).headline, /Engineering.*\(1 each\)/);
+
+  await Task.updateMany({}, { status: 'completed' });
+  const none = await insights({});
+  assert.deepEqual([none.headline, none.overdue, none.averageDaysLate, none.next], ['Nothing is overdue', 0, 0, []]);
+});
+
 test('a broken connection is tried again, and employee details work without Gemini', async () => {
   const offline = () => new TypeError('fetch failed');
   const retried = await run('Rohan ki detail', offline(), [['get_employee_details', { employeeName: 'Rohan' }]], 'Done.');
