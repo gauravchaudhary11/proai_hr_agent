@@ -102,7 +102,9 @@ const SUMMARY_TIMEOUT = 8_000;
 
 const isBadResponse = (err) => err instanceof SyntaxError || err instanceof z.ZodError;
 const isTimeout = (err) => err.name === 'TimeoutError' || err.name === 'AbortError';
-const canRetry = (err) => isBadResponse(err) || err.status >= 500;
+// Node reports a broken connection as TypeError "fetch failed".
+const isOffline = (err) => err instanceof TypeError && err.message.includes('fetch failed');
+const canRetry = (err) => isBadResponse(err) || isOffline(err) || err.status >= 500;
 
 function errorMessage(err) {
   if (isBadResponse(err)) return 'Gemini returned a response in an unexpected format.';
@@ -110,6 +112,7 @@ function errorMessage(err) {
   if (err.status === 429) return 'Gemini rate limit or quota reached.';
   if (err.status === 404) return 'The Gemini model was not found. Check GEMINI_MODEL.';
   if ([400, 401, 403].includes(err.status)) return 'Gemini rejected the request. Check GEMINI_API_KEY.';
-  console.error('Gemini error:', err.status || err.name);
+  console.error('Gemini error:', err.status || `${err.name} ${err.cause?.code ?? err.message.slice(0, 80)}`);
+  if (isOffline(err)) return 'Gemini could not be reached. Check the internet connection and try again.';
   return 'Gemini is unavailable right now.';
 }

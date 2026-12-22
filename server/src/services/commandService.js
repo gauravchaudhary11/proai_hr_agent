@@ -3,7 +3,7 @@ import Command from '../models/Command.js';
 import { AppError } from '../utils/AppError.js';
 import { createTimeline } from '../utils/timeline.js';
 import { ACTIONS } from './commandActions.js';
-import { declarations, findFunction, SUGGESTIONS } from './commandFunctions.js';
+import { declarations, findBuiltIn, findFunction, SUGGESTIONS } from './commandFunctions.js';
 import { AiError, chooseFunctions } from './geminiService.js';
 import { addHistory } from './historyService.js';
 import { Question } from './recordService.js';
@@ -47,10 +47,10 @@ async function askAndRun(command, timeline, send) {
         send({ event });
         return;
       }
-      const suggestion = SUGGESTIONS.find((item) => item.text === command.text);
-      if (!suggestion) throw err;
-      timeline.note('Using the built-in command', 'Gemini is not available, so the fixed function for this suggested command runs');
-      await callFunction(command, suggestion, timeline);
+      const builtIn = findBuiltIn(command.text);
+      if (!builtIn) throw err;
+      timeline.note('Using the built-in command', 'Gemini is not available, so the fixed function for this command runs');
+      await callFunction(command, builtIn, timeline);
       return;
     }
 

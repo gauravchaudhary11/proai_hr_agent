@@ -66,7 +66,7 @@ export default function CommandCenter() {
     <PageHead title="AI Command Center" text="Give an instruction. The agent works on your real HR records and asks before it changes anything." />
     <form className="card command" onSubmit={submit} ref={top}>
       <div className="command-line"><Sparkles size={20} aria-hidden="true" />
-        <input id="command" aria-label="Command" autoComplete="off" maxLength={300} placeholder="For example: show overdue tasks in Sales" value={text} onChange={(e) => setText(e.target.value)} />
+        <input id="command" aria-label="Command" autoComplete="off" maxLength={300} placeholder="For example: show complete details of Rohan" value={text} onChange={(e) => setText(e.target.value)} />
         <Button type="submit" variant="primary" icon={SendHorizontal} busy={isWorking} disabled={text.trim().length < 3 || Boolean(busy)}>{isWorking ? 'Working' : 'Run'}</Button></div>
       <div className="chips" role="group" aria-label="Suggested commands">{suggestions.map((s) => <button type="button" key={s} disabled={Boolean(busy)} onClick={() => ask(s)}>{s}</button>)}</div>
     </form>

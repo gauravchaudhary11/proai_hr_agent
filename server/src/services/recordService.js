@@ -32,6 +32,19 @@ async function findPeople({ employeeName, department }) {
   return people;
 }
 
+// One employee by name or employee code. People who left are included.
+export async function findPerson(text) {
+  const people = await Employee.find().populate('manager');
+  const byCode = people.find((person) => person.code.toLowerCase() === text.toLowerCase());
+  if (byCode) return byCode;
+  const pattern = new RegExp(`(^|\\s)${escape(text)}(\\s|$)`, 'i');
+  const found = people.filter((person) => pattern.test(person.name));
+  if (!found.length) throw new Question(`No employee called "${text}" was found. Check the name and try again.`);
+  if (found.length === 1) return found[0];
+  const sameName = new Set(found.map((person) => person.name)).size < found.length;
+  throw new Question(`${found.length} employees match "${text}". Who did you mean?`, found.slice(0, 8).map((person) => (sameName ? person.code : person.name)));
+}
+
 // Open tasks of active employees, oldest deadline first.
 export async function findOpenTasks(filters) {
   const people = await findPeople(filters);

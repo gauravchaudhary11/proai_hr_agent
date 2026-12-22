@@ -4,7 +4,8 @@ import { MOVABLE_TYPES, TASK_TYPES } from '../constants.js';
 import Recommendation from '../models/Recommendation.js';
 import { addDays, longDate, today } from '../utils/dates.js';
 import { getTasksWithOpenReply } from './notificationService.js';
-import { assess, byPriority, findConflicts, findOpenTasks, findRecentTeamNote, Question } from './recordService.js';
+import { loadProfile } from './profileService.js';
+import { assess, byPriority, findConflicts, findOpenTasks, findPerson, findRecentTeamNote, Question } from './recordService.js';
 import { getOpenReplies } from './replyService.js';
 
 // The only functions Gemini may call. None of them changes a record.
@@ -68,6 +69,34 @@ async function findTasks({ show, withinDays, ...filter }, timeline) {
       next: overdue ? [COMMANDS.managers, COMMANDS.employees, COMMANDS.reschedule] : []
     },
     facts: { title, overdue, tasks: rows.slice(0, 20).map((r) => ({ firstName: r.employee.split(' ')[0], task: r.task, due: r.dueDate, priority: r.priority })) }
+  };
+}
+
+async function getEmployeeDetails({ employeeName }, timeline) {
+  const person = await findPerson(employeeName);
+  const profile = await timeline.step('Retrieving database records', () => loadProfile(person),
+    (p) => `${count(p.open.length + p.completed.length, 'task')}, ${count(p.reminderCount, 'reminder')} and ${count(p.team.length, 'team member')} read from MongoDB`);
+  const rows = await timeline.step('Analyzing pending tasks', () => profile.open.map(toRow).sort(byPriority), (found) => `${count(found.length, 'open task')}, ${profile.completed.length} completed`);
+  const overdue = rows.filter((row) => row.isOverdue).length;
+  const { waitingReplies } = profile;
+  timeline.note('Identifying operational issues', `${count(overdue, 'overdue task')}, ${waitingReplies} waiting for an answer from HR`);
+
+  return {
+    card: {
+      kind: 'employee', title: person.name, code: person.code, department: person.department, email: person.email,
+      manager: person.manager?.name, active: person.active, overdue, rows,
+      completed: profile.completed, reminders: profile.reminders, reminderCount: profile.reminderCount, team: profile.team, waitingReplies,
+      next: person.active && overdue ? [`Prepare reminders for ${person.name}`] : []
+    },
+    // No email address and no reply text: the reply is private and was written by someone else.
+    facts: {
+      firstName: firstName(person), department: person.department, active: person.active,
+      openTasks: rows.length, overdueTasks: overdue, completedTasks: profile.completed.length,
+      // Only what needs action. Gemini mixed up sent, read and answered reminders, so the card shows those.
+      ...(waitingReplies && { attention: `${firstName(person)} replied to a reminder and HR has not answered yet` }),
+      teamSize: profile.team.length, teamOverdueTasks: profile.team.reduce((sum, member) => sum + member.overdue, 0),
+      tasks: rows.slice(0, 20).map((row) => ({ task: row.task, due: row.dueDate, overdue: row.isOverdue }))
+    }
   };
 }
 
@@ -216,7 +245,7 @@ function toPlan(action, title, items, skipped, timeline) {
 
 const askUser = ({ question, options }) => { throw new Question(question, options); };
 const notSupported = () => ({
-  card: { kind: 'notice', title: 'I cannot do that here', detail: 'I work with employee tasks, deadlines and reminders in this app. Try one of the suggested commands.' },
+  card: { kind: 'notice', title: 'I cannot do that here', detail: 'I work with employee details, tasks, deadlines and reminders in this app. Salary, leave and attendance are not stored here. Try one of the suggested commands.' },
   facts: { title: 'not supported' }
 });
 
@@ -229,6 +258,11 @@ const FUNCTIONS = {
       ...filters
     }),
     run: findTasks
+  },
+  get_employee_details: {
+    description: 'Show everything stored about one employee: profile, manager, tasks, reminders, replies and team. Use it for "details of", "tell me about" or "poori detail". Salary, leave, attendance and phone numbers are not stored: use not_supported for those.',
+    schema: z.strictObject({ employeeName: z.string().trim().min(1).max(80).describe('The name or employee code, as HR wrote it') }),
+    run: getEmployeeDetails
   },
   find_deadline_conflicts: {
     description: 'Find employees who have several open tasks due close to each other.',
@@ -264,7 +298,7 @@ const FUNCTIONS = {
     run: askUser
   },
   not_supported: {
-    description: 'The command has nothing to do with employee tasks, deadlines or reminders, or asks for something no function can do.',
+    description: 'The command has nothing to do with employees, their tasks, deadlines or reminders, or asks for something no function can do.',
     schema: z.strictObject({}), run: notSupported
   }
 };
@@ -275,6 +309,13 @@ export const declarations = Object.entries(FUNCTIONS).map(([name, { description,
 });
 
 export const findFunction = (name) => (Object.hasOwn(FUNCTIONS, name) ? FUNCTIONS[name] : null);
+
+// The commands that also work without Gemini: the buttons, and this exact wording for one employee.
+export function findBuiltIn(text) {
+  const employeeName = text.match(/^show complete details of (.{1,80})$/i)?.[1];
+  if (employeeName) return { name: 'get_employee_details', args: { employeeName } };
+  return SUGGESTIONS.find((item) => item.text === text);
+}
 
 // The buttons in the Command Center. If Gemini is down, these exact commands still work with fixed arguments.
 export const SUGGESTIONS = [

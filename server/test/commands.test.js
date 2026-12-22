@@ -97,6 +97,57 @@ test('a read command returns real records, real events and changes nothing', asy
   assert.ok(!JSON.stringify(requests).includes('@hragent.example'));
 });
 
+test('employee details show the stored records and change nothing', async () => {
+  const rohan = await Employee.findOne({ name: 'Rohan Gupta' });
+  await Notification.create({ employee: rohan._id, recommendation: new mongoose.Types.ObjectId(), title: 'Reminder: Address proof', body: 'Hi', deadline: today(),
+    reply: { kind: 'help', note: 'SECRET NOTE', at: new Date(), open: true } });
+  const before_ = await snapshot();
+  const command = await run('Show complete details of Rohan', [['get_employee_details', { employeeName: 'rohan' }]], 'Rohan has 2 overdue tasks.');
+  const [card] = command.cards;
+  const own = await Task.find({ employee: rohan._id });
+  assert.deepEqual([card.kind, card.title, card.manager, card.email, card.active], ['employee', 'Rohan Gupta', 'Vikram Joshi', rohan.email, true]);
+  assert.equal(card.rows.length, own.filter((task) => task.status !== 'completed').length);
+  assert.equal(card.rows.length + card.completed.length, own.length);
+  assert.deepEqual([card.reminderCount, card.reminders[0].reply.note, card.waitingReplies], [1, 'SECRET NOTE', 1]);
+  assert.equal(command.summary, 'Rohan has 2 overdue tasks.');
+  assert.equal(await snapshot(), before_);
+  // Gemini never sees the email address or what the employee wrote.
+  assert.doesNotMatch(JSON.stringify(requests), /@hragent|SECRET NOTE/);
+  assert.match(JSON.stringify(requests), /Rohan replied to a reminder and HR has not answered yet/);
+});
+
+test('employee details work for managers, codes, people who left and unclear names', async () => {
+  const details = async (employeeName) => (await run('Details', [['get_employee_details', { employeeName }]], 'Done.')).cards[0];
+  const vikram = await Employee.findOne({ name: 'Vikram Joshi' });
+  const manager = await details(vikram.code.toLowerCase());
+  assert.equal(manager.title, 'Vikram Joshi');
+  assert.equal(manager.team.length, await Employee.countDocuments({ manager: vikram._id, active: true }));
+  assert.ok(manager.team.some((member) => member.overdue > 0));
+
+  await Employee.updateOne({ name: 'Rohan Gupta' }, { active: false });
+  const left = await details('Rohan Gupta');
+  assert.deepEqual([left.active, left.next], [false, []]);
+
+  await Employee.create({ code: 'EMP900', name: 'Rohan Das', department: 'Legal' });
+  const unclear = await details('Rohan');
+  assert.deepEqual([unclear.kind, unclear.options.sort()], ['question', ['Rohan Das', 'Rohan Gupta']]);
+  assert.equal((await details('.*')).kind, 'question');
+  assert.match((await details('Nobody')).title, /No employee called "Nobody"/);
+});
+
+test('a broken connection is tried again, and employee details work without Gemini', async () => {
+  const offline = () => new TypeError('fetch failed');
+  const retried = await run('Rohan ki detail', offline(), [['get_employee_details', { employeeName: 'Rohan' }]], 'Done.');
+  assert.deepEqual([retried.status, retried.cards[0].title], ['done', 'Rohan Gupta']);
+
+  const builtIn = await run('Show complete details of Rohan', offline(), offline());
+  assert.deepEqual([builtIn.status, builtIn.cards[0].title], ['done', 'Rohan Gupta']);
+  assert.ok(builtIn.events.some((event) => event.name === 'Using the built-in command'));
+
+  const failed = await run('Rohan ki detail', offline(), offline());
+  assert.match(failed.error, /could not be reached/);
+});
+
 test('a summary with a number that is not in the records is not shown', async () => {
   const command = await run('Show overdue', [['find_tasks', { show: 'overdue' }]], '97 tasks are overdue.');
   assert.equal(command.summary, undefined);

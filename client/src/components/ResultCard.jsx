@@ -1,15 +1,15 @@
 import { Link } from 'react-router-dom';
-import { ArrowRight, CircleHelp, Info } from 'lucide-react';
-import { PRIORITY, STATUS, TYPE, deadline, timing } from '../lib/format.js';
+import { ArrowRight, CircleHelp, Info, UserRound } from 'lucide-react';
+import { PRIORITY, STATUS, TYPE, dateTime, deadline, plural, timing } from '../lib/format.js';
 import { Badge, Button } from './ui.jsx';
 
 const Priority = ({ value }) => <Badge tone={PRIORITY[value][0]}>{PRIORITY[value][1]}</Badge>;
 
-function TaskTable({ rows }) {
+function TaskTable({ rows, showEmployee = true }) {
   return <div className="table-wrap"><table>
-    <thead><tr><th>Employee</th><th>Task</th><th>Deadline</th><th>Status</th><th>Priority</th></tr></thead>
+    <thead><tr>{showEmployee && <th>Employee</th>}<th>Task</th><th>Deadline</th><th>Status</th><th>Priority</th></tr></thead>
     <tbody>{rows.map((row) => <tr key={`${row.employee}${row.type}${row.task}`}>
-      <td><strong>{row.employee}</strong><small>{row.department}</small></td>
+      {showEmployee && <td><strong>{row.employee}</strong><small>{row.department}</small></td>}
       <td>{row.task}<small>{TYPE[row.type]}</small></td>
       <td className="nowrap">{deadline(row.dueDate)}<small className={row.isOverdue ? 'late' : ''}>{timing(row.dueDate)}</small></td>
       <td className="nowrap">{STATUS[row.status]}</td><td><Priority value={row.priority} /></td>
@@ -21,11 +21,39 @@ export const Skipped = ({ items }) => items?.length > 0 && (
     <ul>{items.map((item) => <li key={item.title}><strong>{item.title}</strong> {item.reason}</li>)}</ul></details>
 );
 
+const REPLY = { done: 'Replied: I have done this', help: 'Replied: I need help' };
+
+// Everything stored about one employee.
+function EmployeeCard({ card, next }) {
+  const facts = [['Department', card.department], ['Manager', card.manager ?? 'Not set'], ['Email', card.email ?? 'Not set'], ['Code', card.code]];
+  return <section className="card profile">
+    <div className="page-head"><h2><UserRound size={17} /> {card.title}</h2><Badge tone={card.active ? 'green' : 'grey'}>{card.active ? 'Active' : 'Inactive'}</Badge></div>
+    <dl>{facts.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+
+    <h3>Tasks <small>{card.rows.length} open, {card.overdue} overdue, {card.completed.length} completed</small></h3>
+    {card.rows.length > 0 && <TaskTable rows={card.rows} showEmployee={false} />}
+    {card.completed.length > 0 && <p className="muted">Completed: {card.completed.map((item) => item.task).join(', ')}</p>}
+
+    <h3>Reminders <small>{card.reminderCount ? `${card.reminderCount} sent${card.reminderCount > card.reminders.length ? `, latest ${card.reminders.length} shown` : ''}` : 'None sent yet'}</small></h3>
+    {card.reminders.length > 0 && <ul>{card.reminders.map((item) => <li key={item.sentAt + item.title}>
+      <strong>{item.title}</strong><small>Sent {dateTime(item.sentAt)}, {item.readAt ? `read ${dateTime(item.readAt)}` : 'not read yet'}</small>
+      {item.reply && <p>{REPLY[item.reply.kind]}{item.reply.note && `: "${item.reply.note}"`} {item.reply.open && <Badge tone="amber">Waiting for HR</Badge>}</p>}
+      {item.reply?.answer && <p className="muted">HR answered: {item.reply.answer}</p>}</li>)}</ul>}
+
+    {card.team.length > 0 && <><h3>Team <small>{plural(card.team.length, 'person').replace('persons', 'people')}</small></h3>
+      <ul>{card.team.map((member) => <li key={member.name + member.department} className="member"><span>{member.name} <small>{member.department}</small></span>
+        <span className={member.overdue ? 'late' : 'muted'}>{member.overdue ? plural(member.overdue, 'overdue task') : 'Nothing overdue'}</span></li>)}</ul></>}
+    {card.waitingReplies > 0 && <div className="row"><Link className="btn" to="/">Answer the reply <ArrowRight size={15} /></Link></div>}
+    {next}</section>;
+}
+
 // One result of a command. "ask" runs a follow-up command.
 export default function ResultCard({ card, text, busy, ask }) {
   const next = card.next?.length > 0 && (
     <div className="row"><small className="muted">Next:</small>{card.next.map((command) => <Button key={command} disabled={busy} onClick={() => ask(command)}>{command}</Button>)}</div>
   );
+
+  if (card.kind === 'employee') return <EmployeeCard card={card} next={next} />;
 
   if (card.kind === 'tasks') return <section className="card"><h2>{card.title}</h2>
     {card.rows.length > 0 && <TaskTable rows={card.rows} />}
