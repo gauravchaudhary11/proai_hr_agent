@@ -11,6 +11,12 @@ async function checkNotUsed(field, value, exceptId) {
   }
 }
 
+async function checkManager(managerId, employeeId) {
+  if (!managerId) return;
+  if (managerId === String(employeeId)) throw new AppError(400, 'A person cannot be their own manager.');
+  if (!await Employee.exists({ _id: managerId, active: true })) throw new AppError(400, 'Choose an active employee as the manager.');
+}
+
 export async function listEmployees() {
   const employees = await Employee.find().sort('name').lean();
   const users = await User.find().lean();
@@ -26,6 +32,7 @@ export async function listEmployees() {
 export async function addEmployee({ role, ...details }) {
   await checkNotUsed('code', details.code);
   await checkNotUsed('email', details.email);
+  await checkManager(details.manager);
   const employee = await Employee.create(details);
   const invite = employee.email ? await inviteEmployee(employee._id, role) : undefined;
   return { employee, invite };
@@ -54,6 +61,7 @@ export async function updateEmployee(id, { role, ...details }, currentUser) {
   }
 
   if (details.email) await checkNotUsed('email', details.email, id);
+  await checkManager(details.manager, id);
   const emailChanged = details.email && details.email !== employee.email;
 
   if (user) {

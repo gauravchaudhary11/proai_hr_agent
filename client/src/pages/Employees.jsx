@@ -42,14 +42,14 @@ export default function Employees({ me }) {
     {invite && (invite.link
       ? <Notice><strong>The invite was not emailed. {invite.email.error}</strong><p>Give this private link only to {invite.name}. It works once, for 7 days:</p><p className="link-box">{invite.link}</p></Notice>
       : <Notice tone="green">Invite emailed to {invite.name}.</Notice>)}
-    {form && <EmployeeForm key={form._id || 'new'} employee={form === 'new' ? null : form} isSelf={form._id === me.employeeId} busy={busy === 'save'} onSubmit={save} onCancel={() => setForm(null)} />}
+    {form && <EmployeeForm key={form._id || 'new'} employee={form === 'new' ? null : form} isSelf={form._id === me.employeeId} people={state.data?.employees ?? []} busy={busy === 'save'} onSubmit={save} onCancel={() => setForm(null)} />}
 
     <Loaded state={state}>{({ employees }) => employees.length ? <div className="card scroll"><table>
       <thead><tr><th>Employee</th><th>Email</th><th>Account</th><th>Role</th><th><span className="sr">Actions</span></th></tr></thead>
       <tbody>{employees.map((p) => {
         const [tone, label] = p.active ? ACCOUNT[p.account] : ['red', 'Inactive'];
         return <tr key={p._id}>
-          <td><strong>{p.name}</strong><small>{p.code}, {p.department}</small></td>
+          <td><strong>{p.name}</strong><small>{p.code}, {p.department}</small>{p.manager && <small>Manager: {employees.find((m) => m._id === p.manager)?.name}</small>}</td>
           <td>{p.email || <span className="muted">Not added</span>}</td>
           <td><Badge tone={tone}>{label}</Badge></td>
           <td>{p.role === 'HR' ? 'HR' : 'Employee'}</td>
@@ -63,7 +63,7 @@ export default function Employees({ me }) {
   </>;
 }
 
-function EmployeeForm({ employee, isSelf, busy, onSubmit, onCancel }) {
+function EmployeeForm({ employee, isSelf, people, busy, onSubmit, onCancel }) {
   const hasAccount = employee && employee.account !== 'none';
   return (
     <form className="card" onSubmit={onSubmit}>
@@ -73,6 +73,8 @@ function EmployeeForm({ employee, isSelf, busy, onSubmit, onCancel }) {
         <label>Full name<input name="name" required maxLength={80} defaultValue={employee?.name} /></label>
         <label>Department<input name="department" required maxLength={60} defaultValue={employee?.department} /></label>
         <label>Work email<input name="email" type="email" required={Boolean(employee?.email)} defaultValue={employee?.email} /></label>
+        <label>Manager<select name="manager" defaultValue={employee?.manager || 'none'}><option value="none">No manager</option>
+          {people.filter((p) => p._id !== employee?._id && (p.active || p._id === employee?.manager)).map((p) => <option key={p._id} value={p._id}>{p.name}</option>)}</select></label>
         {(!employee || hasAccount) && !isSelf && <label>Role<select name="role" defaultValue={employee?.role || 'EMPLOYEE'}><option value="EMPLOYEE">Employee</option><option value="HR">HR (full access)</option></select></label>}
       </div>
       {!employee && <small className="muted">If you add an email, the person gets an invite to choose a password.</small>}

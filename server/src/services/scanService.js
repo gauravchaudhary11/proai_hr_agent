@@ -8,7 +8,7 @@ import { daysAgo, daysBetween, longDate, today } from '../utils/dates.js';
 import { detectIssue } from './detectionService.js';
 import { AiError, writeReminders } from './geminiService.js';
 import { addHistory } from './historyService.js';
-import { finishApprovals } from './notificationService.js';
+import { finishApprovals, getTasksWithOpenReply } from './notificationService.js';
 
 const TASKS_PER_CALL = 4;
 const MAX_DRAFTS = 20;
@@ -24,12 +24,14 @@ export async function runScan(trigger, actor) {
     // Step 1: find issues with rules
     const openTasks = await Task.find({ status: { $ne: 'completed' } }).populate('employee');
     const tasks = openTasks.filter((task) => task.employee.active);
+    const waitingForHr = await getTasksWithOpenReply();
     let issues = 0;
     let created = 0;
     for (const task of tasks) {
       const issue = detectIssue(task);
       if (!issue) continue;
       issues += 1;
+      if (waitingForHr.has(String(task._id))) continue; // the employee replied, so HR answers first
       if (await createRecommendation(task, issue)) created += 1;
     }
 

@@ -18,7 +18,7 @@ npm run dev               # http://localhost:5080
 
 In a second terminal: `cd client`, `npm install`, `npm run dev`, then open http://localhost:5175.
 
-Demo users: `meera@hragent.example` (HR) and `rohan@hragent.example` (employee). The password is `DEMO_PASSWORD` in `server/.env`. Demo addresses never receive email.
+Demo users: `meera@hragent.example` (HR), `rohan@hragent.example` (employee) and `vikram@hragent.example` (employee who manages a team). The password is `DEMO_PASSWORD` in `server/.env`. Demo addresses never receive email.
 
 Tests: `npm test` in `server`. They use separate databases, a fake Gemini client and a fake Brevo, so nothing is sent.
 
@@ -87,8 +87,8 @@ render.yaml           hosting setup
 .github/workflows/    daily scan
 client/
   src/
-    pages/            Login, SetPassword, Dashboard, Tasks, Employees, History, Notifications, Account
-    components/       recommendation card, shared UI
+    pages/            Login, SetPassword, Dashboard, CommandCenter, Tasks, Employees, History, Notifications, Account
+    components/       recommendation card, result cards, plan preview, activity timeline, shared UI
     lib/              API calls, hooks, formatting
 ```
 
@@ -114,6 +114,31 @@ Seed data or CSV -> MongoDB tasks
 
 **Rules decide what is true. Gemini decides how to say it. HR decides what happens.**
 
+### AI Command Center
+
+HR types an instruction, for example "show overdue tasks in Sales".
+
+```
+Command -> geminiService.js    Gemini picks a function from a fixed list (function calling)
+        -> commandFunctions.js Zod checks the arguments, then the function reads MongoDB
+        -> commandService.js   shows the records, or a preview of the changes (status "waiting")
+        -> HR confirms         commandActions.js checks every record again, then makes the change
+```
+
+| Function | What it does |
+|---|---|
+| `find_tasks`, `find_deadline_conflicts`, `get_action_plan` | Read records |
+| `prepare_employee_reminders`, `prepare_manager_reminders`, `prepare_reschedule` | Prepare a preview. They change nothing |
+| `ask_user`, `not_supported` | Unclear or unsupported commands |
+
+- The function that makes the change is never offered to Gemini. Only the Confirm button reaches it.
+- A plan runs once, because `waiting` to `executing` is an atomic update. A preview expires after 30 minutes.
+- Only onboarding and training tasks can move. High priority tasks keep their deadline.
+- Deadlines clash when one person has two or more open tasks due within 7 days of each other in the next 14 days. An overdue task counts as due today.
+- Manager reminders need a manager on the employee's record. Set it on the Employees page.
+- The activity timeline shows events that the server sends while it works. It does not show the model's reasoning.
+- If Gemini is not available, the six suggested commands still run. The timeline says that Gemini was not used.
+
 ### Detection rules (`server/src/constants.js`)
 
 | Task type | Becomes an issue |
@@ -134,9 +159,10 @@ Priority is high at 7 or more days overdue, medium if overdue or due within 2 da
 ### Safety
 
 - The Gemini key stays on the server. Only first name and task details are sent to Gemini.
-- Gemini has no access to the database and cannot trigger any action.
+- Gemini has no access to the database and cannot change any record. In the Command Center it can only choose a function from a fixed list.
 - Drafts with the wrong name, deadline or timing, a placeholder or a link are not used.
 - If Gemini fails, issues still appear with a clear message and no invented text. The next scan retries.
+- An employee can reply to a reminder with "I have done this" or "I need help". HR confirms or answers, and only HR can complete the task. While a reply waits for HR, the agent prepares no new reminder for that task.
 - If the deadline passes while a card waits, the old AI draft cannot be sent. The next scan writes a new one.
 - A task that was completed or rescheduled cannot receive a reminder, even from an open screen.
 - If the server stops in the middle of an approval, the next scan creates the missing notification and email.
@@ -161,6 +187,10 @@ All routes start with `/api`. HR only unless noted.
 | `POST /recommendations/:id/email` | Send a failed email again |
 | `GET /tasks`, `POST /tasks`, `PATCH /tasks/:id` | List, add, change status or deadline |
 | `POST /tasks/import` | CSV upload, up to 500 rows and 1 MB |
+| `GET /commands`, `POST /commands` | Recent commands, run a command (progress is streamed) |
+| `POST /commands/:id/confirm`, `/cancel` | Run or drop a prepared plan |
+| `GET /replies`, `POST /replies/:id/confirm`, `/answer` | Employee replies and HR's answer |
+| `POST /notifications/:id/reply` | Reply to an own reminder (everyone) |
 | `GET /history` | Activity log |
 | `GET /notifications`, `POST /notifications/:id/read` | Own notifications (everyone) |
 

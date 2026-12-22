@@ -267,3 +267,48 @@ test('a draft written before the deadline is replaced after the deadline passes'
   assert.equal((await Recommendation.findById(own._id)).message, 'Written by HR');
   assert.equal((await approve(fresh)).status, 200);
 });
+
+test('employee reply: HR confirms done, answers help, and the agent waits for HR', async () => {
+  await scan();
+  const rec = (await pending()).find((i) => i.employee.name === 'Rohan Gupta');
+  await approve(rec);
+  const [reminder] = (await api('employee', 'GET', '/notifications')).body.notifications;
+  assert.equal(reminder.taskOpen, true);
+  const reply = (who, body) => api(who, 'POST', `/notifications/${reminder._id}/reply`, body);
+  const handle = (action, body) => api('hr', 'POST', `/replies/${reminder._id}/${action}`, body);
+  const openReplies = async () => (await api('hr', 'GET', '/replies')).body.replies;
+  const taskStatus = async () => (await Task.findById(rec.task._id ?? rec.task)).status;
+
+  assert.equal((await reply('hr', { kind: 'done' })).status, 404); // only the person who got the reminder
+  assert.equal((await reply('employee', { kind: 'other' })).status, 400);
+  assert.equal((await reply('employee', { kind: 'help', note: '  ' })).status, 400);
+  assert.equal((await api('employee', 'GET', '/replies')).status, 403);
+  assert.equal((await api('employee', 'POST', `/replies/${reminder._id}/confirm`)).status, 403);
+
+  // Help: the task stays open, and no new reminder is made even after the cooldown.
+  assert.equal((await reply('employee', { kind: 'help', note: 'Which document?' })).status, 200);
+  const [item] = await openReplies();
+  assert.deepEqual([item.employee.name, item.reply.kind, item.reply.note], ['Rohan Gupta', 'help', 'Which document?']);
+  await Recommendation.updateOne({ _id: rec._id }, { decidedAt: daysAgo(5) });
+  assert.equal((await scan()).created, 0);
+  assert.equal((await handle('confirm')).status, 409); // nobody said it is done
+  assert.equal((await handle('answer', { answer: '' })).status, 400);
+  assert.equal((await handle('answer', { answer: 'An electricity bill is fine.' })).status, 200);
+  assert.equal((await handle('answer', { answer: 'Again' })).status, 409);
+  assert.equal((await openReplies()).length, 0);
+  assert.equal((await api('employee', 'GET', '/notifications')).body.notifications[0].reply.answer, 'An electricity bill is fine.');
+
+  // HR answered, so the agent may prepare a follow-up. A new reply blocks it until HR handles the reply.
+  assert.equal((await scan()).created, 1);
+  const followUp = (await pending()).find((i) => i.employee.name === 'Rohan Gupta' && i.reminderNumber === 2);
+  const twice = await Promise.all([reply('employee', { kind: 'done' }), reply('employee', { kind: 'done' })]);
+  assert.deepEqual(twice.map((r) => r.status).sort(), [200, 409]);
+  assert.equal((await approve(followUp)).status, 409);
+  assert.notEqual(await taskStatus(), 'completed'); // the employee cannot complete it alone
+
+  assert.equal((await handle('confirm')).status, 200);
+  assert.equal(await taskStatus(), 'completed');
+  assert.equal((await Recommendation.findById(followUp._id)).status, 'closed');
+  assert.equal((await api('employee', 'GET', '/notifications')).body.notifications[0].taskOpen, false);
+  assert.equal((await reply('employee', { kind: 'help', note: 'Late question' })).status, 409);
+});

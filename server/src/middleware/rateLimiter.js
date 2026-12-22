@@ -16,6 +16,13 @@ export const addressLimiter = rateLimit({
   message: { error: { message: 'Too many attempts. Try again in a few minutes.' } }
 });
 
+export const commandLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 15,
+  keyGenerator: (req) => String(req.user._id),
+  message: { error: { message: 'Too many commands. Please wait a minute.' } }
+});
+
 export const scanLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 10,

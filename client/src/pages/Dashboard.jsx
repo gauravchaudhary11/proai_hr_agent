@@ -5,6 +5,7 @@ import { api } from '../lib/api.js';
 import { useLoad, useTask, useToast } from '../lib/hooks.jsx';
 import { PRIORITY, dateTime, minutes, plural } from '../lib/format.js';
 import RecommendationCard from '../components/RecommendationCard.jsx';
+import ReplyCard from '../components/ReplyCard.jsx';
 import { Button, Empty, Loaded, Notice, PageHead, Tabs } from '../components/ui.jsx';
 
 const Stat = ({ label, value, note }) => <div className="stat"><span>{label}</span><strong>{value}</strong><small>{note}</small></div>;
@@ -12,10 +13,11 @@ const Stat = ({ label, value, note }) => <div className="stat"><span>{label}</sp
 export default function Dashboard({ aiConfigured, emailConfigured }) {
   const dash = useLoad('/dashboard');
   const recs = useLoad('/recommendations');
+  const inbox = useLoad('/replies');
   const [filter, setFilter] = useState('all');
   const [busy, run] = useTask();
   const toast = useToast();
-  const refresh = () => Promise.all([dash.reload(), recs.reload()]);
+  const refresh = () => Promise.all([dash.reload(), recs.reload(), inbox.reload()]);
 
   const scan = () => run('scan', async () => {
     const { run: r } = await api('/scan', 'POST');
@@ -43,11 +45,16 @@ export default function Dashboard({ aiConfigured, emailConfigured }) {
         <Stat label="Estimated time saved" value={minutes(d.timeSaved.minutes)} note={`Assumes ${d.timeSaved.assumed.finding} min per issue found, ${d.timeSaved.assumed.reminder} min per reminder sent`} />
       </div>
       <p className="scan-line">
-        {last ? `Last scan ${dateTime(last.createdAt)} (${last.trigger === 'schedule' ? 'automatic' : 'manual'}): ${last.tasksChecked} open tasks checked, ${plural(last.issues, 'issue')}, ${last.created} new, ${last.skipped} skipped as duplicates.` : 'No scan has been run yet.'}
+        {last ? `Last scan ${dateTime(last.createdAt)} (${last.trigger === 'schedule' ? 'automatic' : 'manual'}): ${last.tasksChecked} open tasks checked, ${plural(last.issues, 'issue')}, ${last.created} new, ${last.skipped} skipped because they are already being handled.` : 'No scan has been run yet.'}
         {d.nextScan ? ` Next automatic scan ${dateTime(d.nextScan)}.` : d.outsideSchedule ? ' Automatic scans are started by the outside scheduler.' : ' Automatic scan is off.'}
       </p>
       {last?.aiError && aiConfigured && <Notice>{last.aiError}</Notice>}
     </>}</Loaded>
+
+    <Loaded state={inbox}>{({ replies }) => replies.length > 0 && <section className="stack" aria-label="Employee replies">
+      <h2>Employee replies ({replies.length})</h2>
+      {replies.map((item) => <ReplyCard key={`${item._id}-${item.reply.kind}`} item={item} onChange={refresh} />)}
+    </section>}</Loaded>
 
     <Loaded state={recs}>{({ items }) => {
       const shown = filter === 'all' ? items : items.filter((i) => i.priority === filter);

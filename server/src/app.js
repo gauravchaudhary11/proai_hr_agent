@@ -7,12 +7,14 @@ import { ROLES } from './constants.js';
 import { requireAuth, requireRole } from './middleware/auth.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
 import authRoutes from './routes/authRoutes.js';
+import commandRoutes from './routes/commandRoutes.js';
 import cronRoutes from './routes/cronRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
 import employeeRoutes from './routes/employeeRoutes.js';
 import historyRoutes from './routes/historyRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import recommendationRoutes from './routes/recommendationRoutes.js';
+import replyRoutes from './routes/replyRoutes.js';
 import scanRoutes from './routes/scanRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
 
@@ -35,6 +37,8 @@ app.use('/api/scan', hrOnly, scanRoutes);
 app.use('/api/employees', hrOnly, employeeRoutes);
 app.use('/api/tasks', hrOnly, taskRoutes);
 app.use('/api/recommendations', hrOnly, recommendationRoutes);
+app.use('/api/commands', hrOnly, commandRoutes);
+app.use('/api/replies', hrOnly, replyRoutes);
 app.use('/api/history', hrOnly, historyRoutes);
 
 // After "npm run build" in client, this server also serves the website.

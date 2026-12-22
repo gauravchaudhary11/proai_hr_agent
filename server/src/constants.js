@@ -32,5 +32,13 @@ export const RULES = {
 // After HR decides, the same task is not suggested again for this many days.
 export const WAIT_DAYS = { approved: 3, dismissed: 7 };
 
+// Command Center rules.
+// Two open tasks of one person clash when they are due within this many days of each other.
+export const CONFLICT = { daysApart: 7, lookAhead: 14 };
+// Only these tasks may be moved. Documents, reviews and high priority tasks always keep their deadline.
+export const MOVABLE_TYPES = ['onboarding', 'training'];
+// A preview must be confirmed within this time, because the records can change.
+export const PLAN_MINUTES = 30;
+
 // Assumptions for the time saved estimate. The dashboard shows them next to the number.
 export const ASSUMED_MINUTES = { finding: 3, reminder: 5 };

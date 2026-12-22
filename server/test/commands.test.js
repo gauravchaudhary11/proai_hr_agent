@@ -1,0 +1,252 @@
+// Real MongoDB (separate test database), scripted Gemini. Tests what the server allows, not how well Gemini understands.
+process.env.JWT_SECRET = 'test-secret-that-is-longer-than-32-characters';
+process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/peoplepilot_test_commands';
+process.env.DEMO_PASSWORD = 'Test-Only-Password1';
+process.env.SCAN_CRON = '';
+process.env.GEMINI_API_KEY = '';
+process.env.BREVO_API_KEY = '';
+
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import mongoose from 'mongoose';
+
+const { default: app } = await import('../src/app.js');
+const { createToken } = await import('../src/middleware/auth.js');
+const { default: Command } = await import('../src/models/Command.js');
+const { default: Employee } = await import('../src/models/Employee.js');
+const { default: History } = await import('../src/models/History.js');
+const { default: Notification } = await import('../src/models/Notification.js');
+const { default: Recommendation } = await import('../src/models/Recommendation.js');
+const { default: Task } = await import('../src/models/Task.js');
+const { default: User } = await import('../src/models/User.js');
+const { setTestClient } = await import('../src/services/geminiService.js');
+const { runScan } = await import('../src/services/scanService.js');
+const { seed } = await import('../src/scripts/seedData.js');
+const { today } = await import('../src/utils/dates.js');
+
+let server; let base; let requests; const tokens = {};
+
+// Each entry is one Gemini answer: a list of [function, arguments], a text, or an error.
+function gemini(...answers) {
+  requests = [];
+  setTestClient({ models: { async generateContent(request) {
+    requests.push(structuredClone({ contents: request.contents, mode: request.config.toolConfig.functionCallingConfig.mode }));
+    const answer = answers.shift() ?? 'Done.';
+    if (answer instanceof Error) throw answer;
+    const parts = typeof answer === 'string'
+      ? [{ text: 'PRIVATE REASONING', thought: true }, { text: answer }]
+      : answer.map(([name, args]) => ({ functionCall: { name, args } }));
+    return { candidates: [{ content: { role: 'model', parts } }] };
+  } } });
+}
+async function call(who, method, path, body) {
+  const res = await fetch(base + path, {
+    method, headers: { ...(who && { Authorization: `Bearer ${tokens[who]}` }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body)
+  });
+  const lines = (await res.text()).trim().split('\n').map((line) => JSON.parse(line));
+  return { status: res.status, lines, body: lines[0], command: lines.at(-1).command };
+}
+const run = async (text, ...answers) => { if (answers.length) gemini(...answers); return (await call('hr', 'POST', '/commands', { text })).command; };
+const confirm = (command, items = command.plan.items) => call('hr', 'POST', `/commands/${command._id}/confirm`, { items: items.map(({ key, message }) => ({ key, message })) });
+const snapshot = async () => JSON.stringify([await Task.find().lean(), await Notification.find().lean(), await Recommendation.find().lean(), await Employee.find().lean()]);
+
+before(async () => {
+  await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
+  assert.equal(mongoose.connection.name, 'peoplepilot_test_commands');
+  await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
+  await new Promise((r) => { server = app.listen(0, '127.0.0.1', r); });
+  base = `http://127.0.0.1:${server.address().port}/api`;
+});
+after(async () => { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); server.close(); });
+beforeEach(async () => {
+  await seed();
+  for (const [name, email] of [['hr', 'meera'], ['employee', 'rohan'], ['manager', 'vikram']]) {
+    tokens[name] = createToken(await User.findOne({ email: `${email}@hragent.example` }));
+  }
+});
+
+test('only HR can use commands, and input is validated', async () => {
+  gemini();
+  assert.equal((await call(null, 'POST', '/commands', { text: 'Show overdue' })).status, 401);
+  assert.equal((await call('employee', 'POST', '/commands', { text: 'Show overdue' })).status, 403);
+  assert.equal((await call('employee', 'GET', '/commands')).status, 403);
+  assert.equal((await call('hr', 'POST', '/commands', { text: ' ' })).status, 400);
+  assert.equal((await call('hr', 'POST', '/commands', { text: { $ne: 1 } })).status, 400);
+  assert.equal(requests.length, 0);
+});
+
+test('a read command returns real records, real events and changes nothing', async () => {
+  const before_ = await snapshot();
+  gemini([['find_tasks', { show: 'overdue' }]], '6 tasks are overdue.');
+  const { lines, command } = await call('hr', 'POST', '/commands', { text: 'Show all overdue employee tasks' });
+  const overdue = await Task.countDocuments({ status: { $ne: 'completed' }, dueDate: { $lt: today() } });
+  assert.equal(command.status, 'done');
+  assert.equal(command.cards[0].rows.length, overdue);
+  assert.equal(command.summary, '6 tasks are overdue.');
+  assert.equal(command.plan, undefined);
+  assert.equal(await snapshot(), before_);
+
+  // Every event is sent while it runs: first "running", later "done".
+  const events = lines.filter((line) => line.event).map((line) => line.event);
+  assert.deepEqual(events.slice(0, 2).map((e) => [e.name, e.status]), [['Understanding user command', 'running'], ['Understanding user command', 'done']]);
+  assert.ok(events.some((e) => e.name === 'Retrieving database records' && e.detail.startsWith('15 open tasks')));
+  assert.ok(!JSON.stringify(lines).includes('PRIVATE REASONING'));
+
+  // The first call must pick a function. Gemini never sees email addresses.
+  assert.deepEqual(requests.map((r) => r.mode), ['ANY', 'AUTO']);
+  assert.ok(!JSON.stringify(requests).includes('@hragent.example'));
+});
+
+test('a summary with a number that is not in the records is not shown', async () => {
+  const command = await run('Show overdue', [['find_tasks', { show: 'overdue' }]], '97 tasks are overdue.');
+  assert.equal(command.summary, undefined);
+  assert.equal(command.status, 'done');
+});
+
+test('unknown functions and wrong arguments never run', async () => {
+  const before_ = await snapshot();
+  const command = await run('Delete everyone',
+    [['delete_employees', { all: true }], ['constructor', {}]],
+    [['find_tasks', { show: 'overdue', $where: '1' }], ['prepare_reschedule', { moveByDays: 9999 }]],
+    [['find_tasks', { show: 'everything' }]]);
+  assert.equal(command.status, 'failed');
+  assert.match(command.error, /could not be turned into/);
+  assert.equal(command.events.filter((e) => e.name === 'Calling authorized backend function' && e.status === 'failed').length, 5);
+  assert.equal(await snapshot(), before_);
+});
+
+test('unclear commands become a question', async () => {
+  const asked = await run('Do the thing', [['ask_user', { question: 'What should I prepare?', options: ['Show all overdue employee tasks'] }]]);
+  assert.deepEqual([asked.status, asked.cards[0].kind, asked.cards[0].options.length], ['done', 'question', 1]);
+
+  await Employee.create({ code: 'EMP200', name: 'Rohan Das', department: 'Sales' });
+  const twoPeople = await run('Tasks of Rohan', [['find_tasks', { show: 'all_open', employeeName: 'rohan' }]]);
+  assert.deepEqual(twoPeople.cards[0].options.sort(), ['Rohan Das', 'Rohan Gupta']);
+  const nobody = await run('Tasks of Zoya', [['find_tasks', { show: 'all_open', employeeName: 'Zoya.*' }]]);
+  assert.match(nobody.cards[0].title, /No active employee/);
+  const wrongTeam = await run('Tasks in Legal', [['find_tasks', { show: 'all_open', department: 'Legal' }]]);
+  assert.ok(wrongTeam.cards[0].options.includes('Sales'));
+});
+
+test('reschedule: preview first, only eligible tasks, and one confirmation runs once', async () => {
+  await runScan('manual', 'Test'); // Gemini is scripted for commands only, so these have no AI text
+  const before_ = await snapshot();
+  const command = await run('Reschedule eligible non-critical tasks', [['prepare_reschedule', {}]]);
+  assert.equal(command.status, 'waiting');
+  assert.equal(await snapshot(), before_);
+  assert.deepEqual(command.plan.items.map((i) => i.title.split(':')[0]).sort(), ['Farhan Ali', 'Ishita Sen', 'Vikram Joshi']);
+  assert.ok(command.plan.skipped.some((s) => s.title.startsWith('Kabir Shah') && /High priority/.test(s.reason)));
+  for (const item of command.plan.items) {
+    assert.ok(item.to > item.from && item.to > today());
+    assert.ok(![0, 6].includes(new Date(item.to).getUTCDay()));
+  }
+
+  // Another HR user, a made-up key, a repeated key and an empty choice are refused.
+  const { _id: hrEmployee } = await Employee.create({ code: 'EMP300', name: 'Other HR', department: 'Human Resources' });
+  tokens.other = createToken(await User.create({ email: 'other@hragent.example', role: 'HR', employee: hrEmployee }));
+  const [first, second, third] = command.plan.items;
+  assert.equal((await call('other', 'POST', `/commands/${command._id}/confirm`, { items: [{ key: first.key }] })).status, 404);
+  assert.equal((await call('employee', 'POST', `/commands/${command._id}/confirm`, { items: [{ key: first.key }] })).status, 403);
+  assert.equal((await confirm(command, [{ key: 'a'.repeat(24) }])).status, 400);
+  assert.equal((await confirm(command, [first, first])).status, 400);
+  assert.equal((await confirm(command, [])).status, 400);
+
+  // The second task changes after the preview. The third one is not selected.
+  await Task.updateOne({ _id: second.key }, { status: 'completed' });
+  const both = await Promise.all([confirm(command, [first, second]), confirm(command, [first, second])]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+  const done = both.find((r) => r.status === 200).command;
+  assert.equal(done.status, 'executed');
+  assert.deepEqual(done.results.map((r) => r.ok), [true, false]);
+  assert.equal((await Task.findById(first.key)).dueDate, first.to);
+  assert.equal((await Task.findById(second.key)).dueDate, second.from);
+  assert.equal((await Task.findById(third.key)).dueDate, third.from);
+  assert.equal(await Recommendation.countDocuments({ task: first.key, status: 'pending' }), 0);
+  assert.equal(await History.countDocuments({ event: 'Task rescheduled' }), 1);
+  assert.equal(done.events.at(-1).name, 'Execution completed');
+});
+
+test('manager reminders: exact facts, one per manager, no repeats, and the manager can read it', async () => {
+  const text = 'Prepare reminders for responsible managers';
+  const command = await run(text, [['prepare_manager_reminders', {}]]);
+  const vikram = command.plan.items.find((i) => i.title.startsWith('Vikram'));
+  assert.match(vikram.message, /Rohan Gupta: Submit address proof \(was due on /);
+  assert.ok(!vikram.message.includes('Kabir Shah')); // Kabir reports to Meera
+  assert.equal(await Notification.countDocuments(), 0);
+
+  // Two previews at the same time must not remind the same manager twice.
+  const copy = await run(text, [['prepare_manager_reminders', {}]]);
+  const copyItem = copy.plan.items.find((i) => i.title.startsWith('Vikram'));
+  const results = await Promise.all([confirm(command, [{ ...vikram, message: 'Edited by HR' }]), confirm(copy, [copyItem])]);
+  assert.deepEqual(results.map((r) => r.command.results[0].ok).sort(), [false, true]);
+  assert.equal(await Notification.countDocuments({ kind: 'team' }), 1);
+
+  const [note] = (await call('manager', 'GET', '/notifications')).body.notifications;
+  assert.equal(note.taskOpen, false); // a team note has no task to mark as done
+  assert.equal((await call('manager', 'POST', `/notifications/${note._id}/reply`, { kind: 'done' })).status, 409);
+
+  const again = await run(text, [['prepare_manager_reminders', {}]]);
+  assert.ok(again.plan.skipped.some((s) => s.title === 'Vikram Joshi'));
+
+  await Employee.updateMany({}, { $unset: { manager: 1 } });
+  const nobody = await run(text, [['prepare_manager_reminders', {}]]);
+  assert.equal(nobody.status, 'done');
+  assert.match(nobody.cards[0].skipped[0].reason, /No active manager/);
+});
+
+test('employee reminders use the reviewed drafts and the normal approval', async () => {
+  const none = await run('Remind employees', [['prepare_employee_reminders', {}]]);
+  assert.equal(none.cards[0].kind, 'notice');
+  await runScan('manual', 'Test');
+  await Recommendation.updateMany({}, { message: 'Hi, a reminder from HR.' });
+  const command = await run('Remind Rohan', [['prepare_employee_reminders', { employeeName: 'Rohan' }]]);
+  assert.equal(command.plan.items.length, 2);
+  const { command: done } = await confirm(command);
+  assert.ok(done.results.every((r) => r.ok));
+  assert.equal(await Recommendation.countDocuments({ status: 'approved', decidedBy: 'Meera Nair' }), 2);
+  assert.equal(await Notification.countDocuments(), 2);
+});
+
+test('conflicts and the action plan come from the records', async () => {
+  const conflicts = await run('Conflicts', [['find_deadline_conflicts', {}]], 'Two people have clashes.');
+  assert.deepEqual(conflicts.cards[0].rows.map((r) => r.employee).sort(), ['Ananya Iyer', 'Ishita Sen']);
+  await runScan('manual', 'Test');
+  const plan = await run('Plan', [['get_action_plan', {}]], 'Start with the late tasks.');
+  const order = plan.cards[0].rows.map((r) => ['high', 'medium', 'low'].indexOf(r.priority));
+  assert.deepEqual(order, order.toSorted());
+  assert.ok(plan.cards[0].rows.some((r) => r.title === 'Review 11 reminder drafts'));
+});
+
+test('cancelled and expired previews cannot run', async () => {
+  const first = await run('Move', [['prepare_reschedule', {}]]);
+  assert.equal((await call('hr', 'POST', `/commands/${first._id}/cancel`)).body.command.status, 'cancelled');
+  assert.equal((await confirm(first)).status, 409);
+  const second = await run('Move', [['prepare_reschedule', {}]]);
+  await Command.updateOne({ _id: second._id }, { plannedAt: new Date(Date.now() - 31 * 60_000) });
+  assert.equal((await confirm(second)).status, 409);
+  assert.equal((await call('hr', 'GET', '/commands')).body.commands[0].status, 'expired');
+  assert.equal(await History.countDocuments({ event: 'Task rescheduled' }), 0);
+});
+
+test('Gemini problems are shown, and suggested commands still work', async () => {
+  const quota = Object.assign(new Error('secret detail'), { status: 429 });
+  const own = await run('What is late in Sales?', quota);
+  assert.deepEqual([own.status, own.error], ['failed', 'Gemini rate limit or quota reached.']);
+  const suggested = await run('Show all overdue employee tasks', quota);
+  assert.equal(suggested.status, 'done');
+  assert.equal(suggested.cards[0].kind, 'tasks');
+  assert.ok(suggested.events.some((e) => e.name === 'Using the built-in command'));
+  const noSummary = await run('Late?', [['find_tasks', { show: 'overdue' }]], quota);
+  assert.deepEqual([noSummary.status, noSummary.cards.length, noSummary.summary], ['done', 1, undefined]);
+  assert.ok(!JSON.stringify([own, suggested, noSummary]).includes('secret detail'));
+});
+
+test('a manager must be another active employee', async () => {
+  const [a, b] = await Employee.find().limit(2);
+  const patch = (manager) => call('hr', 'PATCH', `/employees/${a._id}`, { manager });
+  assert.equal((await patch(String(a._id))).status, 400);
+  assert.equal((await patch('x')).status, 400);
+  assert.equal((await patch(String(b._id))).status, 200);
+  assert.equal((await patch('none')).status, 200);
+  assert.equal((await Employee.findById(a._id)).manager, null);
+});

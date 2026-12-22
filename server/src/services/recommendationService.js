@@ -2,7 +2,7 @@ import Recommendation from '../models/Recommendation.js';
 import { AppError } from '../utils/AppError.js';
 import { today } from '../utils/dates.js';
 import { addHistory } from './historyService.js';
-import { createNotification, emailNotification, resendEmail } from './notificationService.js';
+import { createNotification, emailNotification, getTasksWithOpenReply, resendEmail } from './notificationService.js';
 import { closeRecommendations } from './scanService.js';
 
 // Changes a recommendation only if it is still pending.
@@ -32,6 +32,10 @@ export async function approve(id, message, actor) {
   if (current.status === 'pending' && taskChanged) {
     await closeRecommendations({ _id: id }, 'The task was completed or rescheduled');
     throw new AppError(409, 'This task was completed or rescheduled, so no reminder was sent.');
+  }
+
+  if (current.status === 'pending' && (await getTasksWithOpenReply()).has(String(task._id))) {
+    throw new AppError(409, 'The employee already replied about this task. Handle the reply first.');
   }
 
   // The deadline passed after Gemini wrote "is due on", and no scan has replaced the draft yet.

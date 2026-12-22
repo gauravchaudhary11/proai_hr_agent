@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { config } from '../config.js';
+import Command from '../models/Command.js';
 import Employee from '../models/Employee.js';
 import History from '../models/History.js';
 import Notification from '../models/Notification.js';
@@ -22,7 +23,9 @@ const EMPLOYEES = [
   ['EMP109', 'Aarav Mehta', 'Engineering'],
   ['EMP110', 'Diya Thomas', 'Sales']
 ];
-const USERS = [['meera@hragent.example', 'HR', 'EMP101'], ['rohan@hragent.example', 'EMPLOYEE', 'EMP102']];
+const USERS = [['meera@hragent.example', 'HR', 'EMP101'], ['rohan@hragent.example', 'EMPLOYEE', 'EMP102'], ['vikram@hragent.example', 'EMPLOYEE', 'EMP106']];
+// [employee, manager]
+const MANAGERS = [['EMP102', 'EMP106'], ['EMP103', 'EMP106'], ['EMP104', 'EMP101'], ['EMP105', 'EMP101'], ['EMP106', 'EMP101'], ['EMP108', 'EMP106'], ['EMP109', 'EMP104'], ['EMP110', 'EMP106']];
 
 // [employee, type, title, days from today, status]. Dates move with today, so the demo always works.
 const TASKS = [
@@ -48,11 +51,12 @@ const TASKS = [
 
 export async function seed() {
   if (config.demoPassword.length < 8) throw new Error('Set DEMO_PASSWORD (8 or more characters) in server/.env.');
-  await Promise.all([Employee, History, Notification, Recommendation, ScanRun, Task, User].map((model) => model.deleteMany({})));
+  await Promise.all([Command, Employee, History, Notification, Recommendation, ScanRun, Task, User].map((model) => model.deleteMany({})));
   const employees = await Employee.insertMany(EMPLOYEES.map(([code, name, department]) => ({
     code, name, department, email: `${name.split(' ')[0].toLowerCase()}@hragent.example`
   })));
   const id = Object.fromEntries(employees.map((e) => [e.code, e._id]));
+  await Promise.all(MANAGERS.map(([code, manager]) => Employee.updateOne({ _id: id[code] }, { manager: id[manager] })));
   const passwordHash = await bcrypt.hash(config.demoPassword, 10);
   await User.insertMany(USERS.map(([email, role, code]) => ({ email, role, passwordHash, activatedAt: new Date(), employee: id[code] })));
   await Task.insertMany(TASKS.map(([code, type, title, days, status]) => ({

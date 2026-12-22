@@ -14,12 +14,18 @@ export function createNotification(rec) {
   });
 }
 
+// Tasks with a reply that HR has not handled yet. The agent does not remind about these again.
+export async function getTasksWithOpenReply() {
+  const notifications = await Notification.find({ 'reply.open': true }).populate('recommendation');
+  return new Set(notifications.map((item) => String(item.recommendation?.task)));
+}
+
 export async function emailNotification(notification, employee) {
   const result = await sendEmail({
     to: employee.email,
     name: employee.name,
     subject: notification.title,
-    text: `${notification.body}\n\nOpen PeoplePilot: ${config.appUrl}`
+    text: `${notification.body}\n\nOpen PeoplePilot${notification.kind === 'team' ? '' : ' to mark it as done or ask for help'}: ${config.appUrl}`
   });
   notification.emailStatus = result.status;
   notification.emailError = result.error;

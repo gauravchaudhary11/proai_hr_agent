@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { Bell, Check, History as HistoryIcon, LayoutDashboard, ListChecks, LoaderCircle, LogOut, UserRound, Users } from 'lucide-react';
+import { Bell, Check, History as HistoryIcon, LayoutDashboard, ListChecks, LoaderCircle, LogOut, Sparkles, UserRound, Users } from 'lucide-react';
 import { api, getToken, setToken } from './lib/api.js';
 import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
+import CommandCenter from './pages/CommandCenter.jsx';
 import Tasks from './pages/Tasks.jsx';
 import Employees from './pages/Employees.jsx';
 import Account from './pages/Account.jsx';
@@ -11,7 +12,7 @@ import SetPassword from './pages/SetPassword.jsx';
 import History from './pages/History.jsx';
 import Notifications from './pages/Notifications.jsx';
 
-const HR_LINKS = [['/', 'Dashboard', LayoutDashboard], ['/tasks', 'Employee tasks', ListChecks], ['/employees', 'Employees', Users], ['/history', 'Action history', HistoryIcon], ['/account', 'My account', UserRound]];
+const HR_LINKS = [['/', 'Dashboard', LayoutDashboard], ['/command', 'Command Center', Sparkles], ['/tasks', 'Employee tasks', ListChecks], ['/employees', 'Employees', Users], ['/history', 'Action history', HistoryIcon], ['/reminders', 'My reminders', Bell], ['/account', 'My account', UserRound]];
 const EMPLOYEE_LINKS = [['/', 'Notifications', Bell], ['/account', 'My account', UserRound]];
 
 export const Brand = () => <div className="brand"><span><Check size={20} strokeWidth={3} /></span><div>PeoplePilot AI<small>Proactive HR agent</small></div></div>;
@@ -47,6 +48,8 @@ export default function App() {
         <Routes>
           {isHr ? <>
             <Route path="/" element={<Dashboard aiConfigured={aiConfigured} emailConfigured={emailConfigured} />} />
+            <Route path="/command" element={<CommandCenter />} />
+            <Route path="/reminders" element={<Notifications name={user.name} />} />
             <Route path="/tasks" element={<Tasks />} />
             <Route path="/employees" element={<Employees me={user} />} />
             <Route path="/history" element={<History />} />

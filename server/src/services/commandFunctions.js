@@ -1,0 +1,287 @@
+import mongoose from 'mongoose';
+import { z } from 'zod';
+import { MOVABLE_TYPES, TASK_TYPES } from '../constants.js';
+import Recommendation from '../models/Recommendation.js';
+import { addDays, longDate, today } from '../utils/dates.js';
+import { getTasksWithOpenReply } from './notificationService.js';
+import { assess, byPriority, findConflicts, findOpenTasks, findRecentTeamNote, Question } from './recordService.js';
+import { getOpenReplies } from './replyService.js';
+
+// The only functions Gemini may call. None of them changes a record.
+// "find" functions return a card. "prepare" functions return a plan that HR must confirm.
+// "facts" is what Gemini sees: first names, tasks and dates. Never email addresses.
+
+const MAX_ROWS = 50;
+const MAX_ITEMS = 20;
+
+export const COMMANDS = {
+  managers: 'Prepare reminders for responsible managers',
+  employees: 'Prepare reminders for employees with overdue tasks',
+  conflicts: 'Identify upcoming deadline conflicts',
+  reschedule: 'Reschedule eligible non-critical tasks'
+};
+
+const count = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`;
+const firstName = (person) => person.name.split(' ')[0];
+const spoken = (type) => type.replace('_', ' ');
+
+const filters = {
+  employeeName: z.string().trim().min(1).max(80).optional().describe('Only this person, as HR wrote the name'),
+  department: z.string().trim().min(1).max(60).optional().describe('Only this department'),
+  type: z.enum(TASK_TYPES).optional().describe('Only this kind of task')
+};
+
+const describeFilters = ({ employeeName, department, type }) =>
+  [employeeName, department, type && spoken(type)].filter(Boolean).map((text) => ` for ${text}`).join('');
+
+async function loadTasks(args, timeline) {
+  return timeline.step('Retrieving database records', () => findOpenTasks(args),
+    (tasks) => `${count(tasks.length, 'open task')} read from MongoDB`);
+}
+
+const toRow = (task) => {
+  const { priority, isOverdue } = assess(task);
+  return {
+    employee: task.employee.name, department: task.employee.department,
+    task: task.title, type: task.type, dueDate: task.dueDate, status: task.status, priority, isOverdue
+  };
+};
+const toFact = (task) => ({ firstName: firstName(task.employee), task: task.title, type: spoken(task.type), due: task.dueDate });
+
+async function findTasks({ show, withinDays, ...filter }, timeline) {
+  const tasks = await loadTasks(filter, timeline);
+  const last = addDays(today(), withinDays);
+  const rows = await timeline.step('Analyzing pending tasks', () => tasks.filter((task) => {
+    if (show === 'overdue') return task.dueDate < today();
+    if (show === 'due_soon') return task.dueDate >= today() && task.dueDate <= last;
+    return true;
+  }).map(toRow).sort(byPriority), (found) => `${found.length} of ${tasks.length} match`);
+
+  const label = { overdue: 'overdue', due_soon: `due in the next ${withinDays} days`, all_open: 'open' }[show];
+  const people = new Set(rows.map((row) => row.employee)).size;
+  const overdue = rows.filter((row) => row.isOverdue).length;
+  timeline.note('Identifying operational issues', `${count(overdue, 'overdue task')}, ${count(rows.filter((row) => row.priority === 'high').length, 'high priority task')}`);
+  const title = rows.length ? `${count(rows.length, 'task')} ${label}${describeFilters(filter)}, ${count(people, 'employee')}` : `No tasks are ${label}${describeFilters(filter)}`;
+  return {
+    card: {
+      kind: 'tasks', title, rows: rows.slice(0, MAX_ROWS), total: rows.length,
+      next: overdue ? [COMMANDS.managers, COMMANDS.employees, COMMANDS.reschedule] : []
+    },
+    facts: { title, overdue, tasks: rows.slice(0, 20).map((r) => ({ firstName: r.employee.split(' ')[0], task: r.task, due: r.dueDate, priority: r.priority })) }
+  };
+}
+
+async function findDeadlineConflicts(filter, timeline) {
+  const tasks = await loadTasks(filter, timeline);
+  const conflicts = await timeline.step('Analyzing pending tasks', () => findConflicts(tasks), () => 'Compared the deadlines of each person');
+  timeline.note('Identifying operational issues', `${count(conflicts.length, 'person').replace('persons', 'people')} with clashing deadlines`);
+  const title = conflicts.length ? `${count(conflicts.length, 'employee')} with deadlines that clash` : 'No upcoming deadline conflicts';
+  return {
+    card: {
+      kind: 'conflicts', title, next: conflicts.length ? ['Reschedule eligible tasks that cause deadline conflicts'] : [],
+      rows: conflicts.map((c) => ({ employee: c.employee.name, department: c.employee.department, tasks: c.tasks.map(toRow) }))
+    },
+    facts: { title, conflicts: conflicts.map((c) => ({ firstName: firstName(c.employee), tasks: c.tasks.map(toFact) })) }
+  };
+}
+
+// The order is fixed here, not by Gemini: people who wait for HR first, then late work, then what comes next.
+async function getActionPlan(args, timeline) {
+  const tasks = await loadTasks({}, timeline);
+  const [replies, drafts, openKeys] = await timeline.step('Retrieving database records', () => Promise.all([
+    getOpenReplies(), Recommendation.find({ status: 'pending' }), Recommendation.distinct('task')
+  ]), ([r, d]) => `${count(r.length, 'employee reply').replace('replys', 'replies')} and ${count(d.length, 'pending draft')} read from MongoDB`);
+
+  const rows = await timeline.step('Analyzing pending tasks', () => {
+    const list = [];
+    const add = (total, priority, title, detail, action) => { if (total) list.push({ priority, title, detail, ...action }); };
+    const names = (items) => [...new Set(items.map((item) => item.employee.name))].slice(0, 4).join(', ');
+    const late = tasks.filter((task) => assess(task).isOverdue);
+    const urgent = late.filter((task) => assess(task).priority === 'high');
+    const soon = tasks.filter((task) => assess(task).daysLeft >= 0 && assess(task).daysLeft <= 2);
+    const conflicts = findConflicts(tasks);
+    const seen = new Set(openKeys.map(String));
+    const unseen = late.filter((task) => !seen.has(String(task._id)));
+
+    add(replies.length, 'high', `Answer ${replies.length === 1 ? '1 employee reply' : `${replies.length} employee replies`}`, names(replies), { link: '/', linkText: 'Open replies' });
+    add(urgent.length, 'high', `Follow up on ${count(urgent.length, 'task')} overdue by 7 days or more`, names(urgent), { command: COMMANDS.managers });
+    add(drafts.length, 'medium', `Review ${count(drafts.length, 'reminder draft')}`, 'Nothing is sent until you approve it', { link: '/', linkText: 'Review drafts' });
+    add(unseen.length, 'medium', `Run a scan for ${count(unseen.length, 'overdue task')} without a draft`, names(unseen), { link: '/', linkText: 'Open dashboard' });
+    add(soon.length, 'medium', `Check ${count(soon.length, 'task')} due within 2 days`, names(soon), { command: 'Show tasks due in the next 2 days' });
+    add(conflicts.length, 'low', `Look at clashing deadlines of ${count(conflicts.length, 'employee')}`, names(conflicts), { command: COMMANDS.conflicts });
+    return list;
+  }, (list) => `Ordered ${count(list.length, 'action')} by urgency`);
+
+  const title = rows.length ? `Action plan for ${longDate(today())}` : 'Nothing needs action today';
+  return { card: { kind: 'actions', title, rows }, facts: { title, actions: rows.map(({ priority, title: action }) => ({ priority, action })) } };
+}
+
+// Uses the drafts that the scan already wrote and checked. Approving goes through the normal approval code.
+async function prepareEmployeeReminders(filter, timeline) {
+  const tasks = await loadTasks(filter, timeline);
+  const drafts = await timeline.step('Retrieving database records',
+    () => Recommendation.find({ status: 'pending', task: { $in: tasks.map((task) => task._id) } }).populate('employee').sort('deadline'),
+    (found) => `${count(found.length, 'pending reminder draft')} read from MongoDB`);
+  const withReply = await getTasksWithOpenReply();
+  const overdue = drafts.filter((rec) => rec.deadline < today());
+  const chosen = overdue.length ? overdue : drafts;
+  timeline.note('Identifying operational issues', `${count(overdue.length, 'draft')} for overdue tasks`);
+
+  if (!drafts.length) {
+    const title = `There are no reminder drafts${describeFilters(filter)}`;
+    return { card: { kind: 'notice', title, detail: 'Run the AI scan on the dashboard first. It writes a checked draft for every issue.', link: '/', linkText: 'Open dashboard' }, facts: { title } };
+  }
+  const items = []; const skipped = [];
+  for (const rec of chosen) {
+    const title = `${rec.employee.name}: ${rec.taskTitle}`;
+    if (withReply.has(String(rec.task))) skipped.push({ title, reason: 'The employee already replied. Answer the reply first.' });
+    else if (!rec.message) skipped.push({ title, reason: 'No AI text yet. Run the scan again.' });
+    else items.push({ key: rec._id, title, detail: `${rec.issue}, deadline ${longDate(rec.deadline)}`, message: rec.message });
+  }
+  return toPlan('employee_reminders', `Send ${count(Math.min(items.length, MAX_ITEMS), 'reminder')} to employees`, items, skipped, timeline);
+}
+
+async function prepareManagerReminders(filter, timeline) {
+  const tasks = await loadTasks(filter, timeline);
+  const late = await timeline.step('Analyzing pending tasks', () => tasks.filter((task) => task.dueDate < today()), (found) => `${count(found.length, 'overdue task')} found`);
+  const items = []; const skipped = [];
+  const teams = Map.groupBy(late, (task) => (task.employee.manager?.active ? String(task.employee.manager._id) : 'none'));
+  timeline.note('Identifying operational issues', `${count([...teams.keys()].filter((id) => id !== 'none').length, 'manager')} responsible for overdue tasks`);
+
+  for (const [managerId, team] of teams) {
+    if (managerId === 'none') {
+      skipped.push(...team.map((task) => ({ title: `${task.employee.name}: ${task.title}`, reason: 'No active manager is set. Add one on the Employees page.' })));
+      continue;
+    }
+    const { manager } = team[0].employee;
+    if (await findRecentTeamNote(managerId)) {
+      skipped.push({ title: manager.name, reason: 'This manager was reminded in the last 3 days.' });
+      continue;
+    }
+    // Written by code from the records, so every name and date is exact. HR can edit it.
+    const lines = team.map((task) => `- ${task.employee.name}: ${task.title} (was due on ${longDate(task.dueDate)})`);
+    items.push({
+      key: new mongoose.Types.ObjectId(), // also blocks sending this item twice
+      managerId, deadline: team[0].dueDate,
+      tasks: team.map((task) => ({ id: task._id, dueDate: task.dueDate })),
+      title: `${manager.name}, ${manager.department}`, detail: `${count(team.length, 'overdue task')} in the team`,
+      message: `Hi ${firstName(manager)},\n\nThese tasks in your team are overdue:\n${lines.join('\n')}\n\nPlease check whether something is blocking them.\n\nHR Team`
+    });
+  }
+  return toPlan('manager_reminders', `Send ${count(Math.min(items.length, MAX_ITEMS), 'reminder')} to managers`, items, skipped, timeline);
+}
+
+async function prepareReschedule({ moveByDays, onlyConflicts, ...filter }, timeline) {
+  const tasks = await loadTasks(filter, timeline);
+  const withReply = await getTasksWithOpenReply();
+  const items = []; const skipped = [];
+  await timeline.step('Analyzing pending tasks', () => {
+    const inScope = onlyConflicts
+      ? findConflicts(tasks).flatMap((conflict) => conflict.tasks)
+      : tasks.filter((task) => assess(task).daysLeft <= 7);
+    for (const task of inScope) {
+      const title = `${task.employee.name}: ${task.title}`;
+      const reason = whyNotMovable(task, withReply);
+      if (reason) skipped.push({ title, reason });
+      else items.push({ key: task._id, title, detail: `${spoken(task.type)}, ${assess(task).priority} priority`, from: task.dueDate, to: newDeadline(task.dueDate, moveByDays) });
+    }
+  }, () => `${count(items.length, 'task')} can move, ${skipped.length} must keep the deadline`);
+  return toPlan('reschedule', `Move ${count(Math.min(items.length, MAX_ITEMS), 'deadline')} by about ${count(moveByDays, 'day')}`, items, skipped, timeline);
+}
+
+function whyNotMovable(task, withReply) {
+  if (!MOVABLE_TYPES.includes(task.type)) return `A ${spoken(task.type)} task always keeps its deadline.`;
+  if (assess(task).priority === 'high') return 'High priority: overdue by 7 days or more.';
+  if (withReply.has(String(task._id))) return 'The employee already replied. Answer the reply first.';
+  return null;
+}
+
+// Counted from today when the task is already late. Never on a weekend.
+function newDeadline(dueDate, days) {
+  let date = addDays(dueDate < today() ? today() : dueDate, days);
+  while ([0, 6].includes(new Date(date).getUTCDay())) date = addDays(date, 1);
+  return date;
+}
+
+function toPlan(action, title, items, skipped, timeline) {
+  if (items.length > MAX_ITEMS) skipped.push({ title: `${items.length - MAX_ITEMS} more`, reason: `One command handles up to ${MAX_ITEMS}. Run it again for the rest.` });
+  const chosen = items.slice(0, MAX_ITEMS);
+  timeline.note('Preparing recommended actions', `${count(chosen.length, 'action')} prepared, ${skipped.length} left out`);
+  if (!chosen.length) {
+    const empty = 'Nothing to prepare for this command';
+    return { card: { kind: 'notice', title: empty, detail: skipped.length ? 'These records were left out:' : 'No matching records need this action.', skipped }, facts: { title: empty, leftOut: skipped.length } };
+  }
+  return { plan: { action, title, items: chosen, skipped }, facts: { title } };
+}
+
+const askUser = ({ question, options }) => { throw new Question(question, options); };
+const notSupported = () => ({
+  card: { kind: 'notice', title: 'I cannot do that here', detail: 'I work with employee tasks, deadlines and reminders in this app. Try one of the suggested commands.' },
+  facts: { title: 'not supported' }
+});
+
+const FUNCTIONS = {
+  find_tasks: {
+    description: 'Show open employee tasks. Use type "onboarding" with show "all_open" for incomplete onboarding.',
+    schema: z.strictObject({
+      show: z.enum(['overdue', 'due_soon', 'all_open']).describe('overdue: the deadline has passed. due_soon: due in the coming days. all_open: every task that is not completed'),
+      withinDays: z.number().int().min(1).max(60).default(7).describe('Only for due_soon'),
+      ...filters
+    }),
+    run: findTasks
+  },
+  find_deadline_conflicts: {
+    description: 'Find employees who have several open tasks due close to each other.',
+    schema: z.strictObject(filters), run: findDeadlineConflicts
+  },
+  get_action_plan: {
+    description: 'List what HR should do today, most urgent first.',
+    schema: z.strictObject({}), run: getActionPlan
+  },
+  prepare_employee_reminders: {
+    description: 'Prepare reminders to the employees themselves, about their own tasks.',
+    schema: z.strictObject(filters), run: prepareEmployeeReminders
+  },
+  prepare_manager_reminders: {
+    description: 'Prepare one reminder for each manager whose team has overdue tasks. The filters select the employees in the team.',
+    schema: z.strictObject(filters), run: prepareManagerReminders
+  },
+  prepare_reschedule: {
+    description: 'Prepare later deadlines for tasks that may be moved. The app decides which tasks are eligible.',
+    schema: z.strictObject({
+      moveByDays: z.number().int().min(1).max(30).default(7).describe('How many days later, only if HR says so'),
+      onlyConflicts: z.boolean().default(false).describe('true when HR wants to fix deadline conflicts'),
+      ...filters
+    }),
+    run: prepareReschedule
+  },
+  ask_user: {
+    description: 'Ask HR one short question when the command is unclear.',
+    schema: z.strictObject({
+      question: z.string().trim().min(5).max(200),
+      options: z.array(z.string().trim().min(1).max(100)).max(4).default([]).describe('Complete commands that HR can choose from')
+    }),
+    run: askUser
+  },
+  not_supported: {
+    description: 'The command has nothing to do with employee tasks, deadlines or reminders, or asks for something no function can do.',
+    schema: z.strictObject({}), run: notSupported
+  }
+};
+
+export const declarations = Object.entries(FUNCTIONS).map(([name, { description, schema }]) => {
+  const { $schema, ...parametersJsonSchema } = z.toJSONSchema(schema, { io: 'input' });
+  return { name, description, parametersJsonSchema };
+});
+
+export const findFunction = (name) => (Object.hasOwn(FUNCTIONS, name) ? FUNCTIONS[name] : null);
+
+// The buttons in the Command Center. If Gemini is down, these exact commands still work with fixed arguments.
+export const SUGGESTIONS = [
+  { text: 'Show all overdue employee tasks', name: 'find_tasks', args: { show: 'overdue' } },
+  { text: 'Find employees with incomplete onboarding', name: 'find_tasks', args: { show: 'all_open', type: 'onboarding' } },
+  { text: COMMANDS.managers, name: 'prepare_manager_reminders', args: {} },
+  { text: COMMANDS.conflicts, name: 'find_deadline_conflicts', args: {} },
+  { text: "Generate today's HR action plan", name: 'get_action_plan', args: {} },
+  { text: COMMANDS.reschedule, name: 'prepare_reschedule', args: {} }
+];

@@ -12,6 +12,7 @@ const fields = {
   name: text('name', 80),
   department: text('department', 60),
   email: z.email('Enter a valid email.').transform((value) => value.toLowerCase()).optional(),
+  manager: z.string().regex(/^([a-f\d]{24}|none)$/, 'Choose a manager.').transform((id) => (id === 'none' ? null : id)).optional(),
   role: z.enum(Object.values(ROLES), 'Choose a valid role.').optional()
 };
 const newEmployee = z.object({ ...fields, code: text('employee code', 20).transform((code) => code.toUpperCase()) })
